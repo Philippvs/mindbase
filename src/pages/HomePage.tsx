@@ -20,10 +20,10 @@ export const HomePage: React.FunctionComponent<HomePageProps> = ({
     <Stack spacing={3}>
       <Paper sx={{ p: 3 }}>
         <Typography variant="h1" gutterBottom>
-          React Firebase Template
+          Mindbase
         </Typography>
         <Typography color="text.secondary">
-          Vite + TypeScript + MUI + TanStack Router/Query + Firebase emulators.
+          Curated personal knowledge. Sign in with Google. ChatGPT connects through OAuth.
         </Typography>
       </Paper>
 

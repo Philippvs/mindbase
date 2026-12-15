@@ -1,0 +1,101 @@
+import type { KNOWLEDGE_TYPES, RELATIONSHIP_TYPES, SOURCE_TYPES } from './limits'
+
+export type KnowledgeType = (typeof KNOWLEDGE_TYPES)[number]
+export type SourceType = (typeof SOURCE_TYPES)[number]
+export type RelationshipType = (typeof RELATIONSHIP_TYPES)[number]
+export type RecordStatus = 'created' | 'reused' | 'conflict'
+
+export interface Provenance {
+  origin: string
+  sourceReference?: string
+  page?: string
+  chapter?: string
+  location?: string
+}
+
+export interface Source {
+  id: string
+  type: SourceType
+  title: string
+  authors?: string[]
+  url?: string
+  publisher?: string
+  publishedAt?: string
+  accessedAt?: string
+  description?: string
+  metadata?: Record<string, string | number | boolean | null>
+  createdAt: string
+  updatedAt: string
+}
+
+export interface StoredSource extends Source {
+  dedupeKey: string
+}
+
+export interface Knowledge {
+  id: string
+  type: KnowledgeType
+  title: string
+  content: string
+  summary: string
+  sourceIds: string[]
+  topicIds: string[]
+  provenance: Provenance
+  createdAt: string
+  updatedAt: string
+}
+
+export interface StoredKnowledge extends Knowledge {
+  dedupeKey: string
+  contentHash: string
+}
+
+export interface Topic {
+  id: string
+  name: string
+  description?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface StoredTopic extends Topic {
+  dedupeKey: string
+}
+
+export interface Relationship {
+  id: string
+  fromKnowledgeId: string
+  toKnowledgeId: string
+  type: RelationshipType
+  description?: string
+  createdAt: string
+}
+
+export type StoredRelationship = Relationship
+
+export interface SearchIndexEntry {
+  id: string
+  entityType: 'knowledge'
+  entityId: string
+  title: string
+  summary: string
+  tokens: string[]
+  knowledgeType: KnowledgeType
+  topicIds: string[]
+  sourceIds: string[]
+  updatedAt: string
+}
+
+export interface KnowledgeHit {
+  id: string
+  title: string
+  summary: string
+  type: KnowledgeType
+  sourceIds: string[]
+  topicIds: string[]
+}
+
+export interface SearchPage {
+  results: KnowledgeHit[]
+  nextCursor?: string
+}

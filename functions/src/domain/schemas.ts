@@ -1,0 +1,234 @@
+import * as v from 'valibot'
+
+import { ID_PATTERN, KNOWLEDGE_TYPES, LIMITS, RELATIONSHIP_TYPES, SOURCE_TYPES } from './limits'
+
+const text = (max: number) => v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(max))
+
+const optionalText = (max: number) => v.optional(text(max))
+
+export const idSchema = v.pipe(
+  v.string(),
+  v.trim(),
+  v.minLength(1),
+  v.maxLength(LIMITS.idMax),
+  v.regex(ID_PATTERN, 'Use an id made of letters, numbers, hyphens, or underscores.'),
+)
+
+const idList = (max: number, min = 0) =>
+  v.pipe(
+    v.array(idSchema),
+    v.minLength(min),
+    v.maxLength(max),
+    v.check((ids: string[]) => new Set(ids).size === ids.length, 'Ids must be unique.'),
+  )
+
+export const knowledgeTypeSchema = v.picklist(KNOWLEDGE_TYPES)
+export const sourceTypeSchema = v.picklist(SOURCE_TYPES)
+export const relationshipTypeSchema = v.picklist(RELATIONSHIP_TYPES)
+
+const metadataValueSchema = v.union([
+  v.pipe(v.string(), v.maxLength(LIMITS.metadataValueMax)),
+  v.pipe(v.number(), v.finite()),
+  v.boolean(),
+  v.null(),
+])
+
+const metadataSchema = v.optional(
+  v.pipe(
+    v.record(
+      v.pipe(
+        v.string(),
+        v.minLength(1),
+        v.maxLength(LIMITS.metadataKeyMax),
+        v.regex(
+          /^[A-Za-z0-9_-]+$/u,
+          'Metadata keys must be letters, numbers, hyphens, or underscores.',
+        ),
+      ),
+      metadataValueSchema,
+    ),
+    v.check(
+      (value) => Object.keys(value).length <= LIMITS.maxMetadataEntries,
+      `Use at most ${LIMITS.maxMetadataEntries} metadata entries.`,
+    ),
+  ),
+)
+
+const dateSchema = v.pipe(
+  v.string(),
+  v.trim(),
+  v.maxLength(40),
+  v.check((value) => !Number.isNaN(Date.parse(value)), 'Use an ISO date.'),
+)
+
+const provenanceSchema = v.object({
+  origin: text(LIMITS.provenanceMax),
+  sourceReference: optionalText(LIMITS.provenanceMax),
+  page: optionalText(LIMITS.provenanceMax),
+  chapter: optionalText(LIMITS.provenanceMax),
+  location: optionalText(LIMITS.provenanceMax),
+})
+
+const provenanceInputSchema = v.optional(
+  v.object({
+    origin: optionalText(LIMITS.provenanceMax),
+    sourceReference: optionalText(LIMITS.provenanceMax),
+    page: optionalText(LIMITS.provenanceMax),
+    chapter: optionalText(LIMITS.provenanceMax),
+    location: optionalText(LIMITS.provenanceMax),
+  }),
+)
+
+export const sourceInputSchema = v.object({
+  type: sourceTypeSchema,
+  title: text(LIMITS.titleMax),
+  authors: v.optional(v.pipe(v.array(text(120)), v.minLength(1), v.maxLength(LIMITS.maxAuthors))),
+  url: v.optional(v.pipe(v.string(), v.trim(), v.url(), v.maxLength(LIMITS.urlMax))),
+  publisher: optionalText(200),
+  publishedAt: v.optional(dateSchema),
+  accessedAt: v.optional(dateSchema),
+  description: optionalText(LIMITS.descriptionMax),
+  metadata: metadataSchema,
+})
+
+export const topicInputSchema = v.object({
+  name: text(LIMITS.titleMax),
+  description: optionalText(LIMITS.descriptionMax),
+})
+
+export const knowledgeDraftSchema = v.object({
+  type: knowledgeTypeSchema,
+  title: text(LIMITS.titleMax),
+  content: text(LIMITS.contentMax),
+  summary: text(LIMITS.summaryMax),
+  provenance: provenanceInputSchema,
+  topicIds: v.optional(idList(LIMITS.maxTopicIds)),
+})
+
+export const saveDiscussionSchema = v.object({
+  source: v.object({
+    type: v.literal('discussion'),
+    title: text(LIMITS.titleMax),
+    description: optionalText(LIMITS.descriptionMax),
+  }),
+  knowledge: v.pipe(
+    v.array(knowledgeDraftSchema),
+    v.minLength(1),
+    v.maxLength(LIMITS.maxKnowledgePerSave),
+  ),
+})
+
+export const updateKnowledgeSchema = v.pipe(
+  v.object({
+    knowledgeId: idSchema,
+    title: v.optional(text(LIMITS.titleMax)),
+    content: v.optional(text(LIMITS.contentMax)),
+    summary: v.optional(text(LIMITS.summaryMax)),
+    topicIds: v.optional(idList(LIMITS.maxTopicIds)),
+  }),
+  v.check(
+    (value) =>
+      value.title !== undefined ||
+      value.content !== undefined ||
+      value.summary !== undefined ||
+      value.topicIds !== undefined,
+    'Provide at least one field to update.',
+  ),
+)
+
+export const createRelationshipSchema = v.pipe(
+  v.object({
+    fromKnowledgeId: idSchema,
+    toKnowledgeId: idSchema,
+    type: relationshipTypeSchema,
+    description: optionalText(LIMITS.relationshipDescriptionMax),
+  }),
+  v.check(
+    (value) => value.fromKnowledgeId !== value.toKnowledgeId,
+    'A knowledge entry cannot relate to itself.',
+  ),
+)
+
+const limitSchema = v.optional(
+  v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(LIMITS.searchMax)),
+)
+
+export const searchInputSchema = v.object({
+  query: text(LIMITS.queryMax),
+  topicIds: v.optional(idList(LIMITS.maxTopicIds)),
+  types: v.optional(
+    v.pipe(v.array(knowledgeTypeSchema), v.minLength(1), v.maxLength(KNOWLEDGE_TYPES.length)),
+  ),
+  limit: limitSchema,
+  cursor: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(LIMITS.cursorMax))),
+})
+
+export const contextInputSchema = v.object({
+  query: text(LIMITS.queryMax),
+  topicIds: v.optional(idList(LIMITS.maxTopicIds)),
+  limit: limitSchema,
+})
+
+export const knowledgeIdSchema = v.object({
+  knowledgeId: idSchema,
+})
+
+export const storedSourceSchema = v.object({
+  ...sourceInputSchema.entries,
+  id: idSchema,
+  dedupeKey: v.pipe(v.string(), v.minLength(64), v.maxLength(64)),
+  createdAt: v.pipe(v.string(), v.minLength(20), v.maxLength(40)),
+  updatedAt: v.pipe(v.string(), v.minLength(20), v.maxLength(40)),
+})
+
+export const storedKnowledgeSchema = v.object({
+  id: idSchema,
+  type: knowledgeTypeSchema,
+  title: text(LIMITS.titleMax),
+  content: text(LIMITS.contentMax),
+  summary: text(LIMITS.summaryMax),
+  sourceIds: idList(LIMITS.maxSourceIds, 1),
+  topicIds: idList(LIMITS.maxTopicIds),
+  provenance: provenanceSchema,
+  dedupeKey: v.pipe(v.string(), v.minLength(64), v.maxLength(64)),
+  contentHash: v.pipe(v.string(), v.minLength(64), v.maxLength(64)),
+  createdAt: v.pipe(v.string(), v.minLength(20), v.maxLength(40)),
+  updatedAt: v.pipe(v.string(), v.minLength(20), v.maxLength(40)),
+})
+
+export const storedTopicSchema = v.object({
+  id: idSchema,
+  name: text(LIMITS.titleMax),
+  description: optionalText(LIMITS.descriptionMax),
+  dedupeKey: v.pipe(v.string(), v.minLength(64), v.maxLength(64)),
+  createdAt: v.pipe(v.string(), v.minLength(20), v.maxLength(40)),
+  updatedAt: v.pipe(v.string(), v.minLength(20), v.maxLength(40)),
+})
+
+export const storedRelationshipSchema = v.object({
+  id: idSchema,
+  fromKnowledgeId: idSchema,
+  toKnowledgeId: idSchema,
+  type: relationshipTypeSchema,
+  description: optionalText(LIMITS.relationshipDescriptionMax),
+  createdAt: v.pipe(v.string(), v.minLength(20), v.maxLength(40)),
+})
+
+export const searchIndexSchema = v.object({
+  id: idSchema,
+  entityType: v.literal('knowledge'),
+  entityId: idSchema,
+  title: text(LIMITS.titleMax),
+  summary: text(LIMITS.summaryMax),
+  tokens: v.pipe(
+    v.array(
+      v.pipe(v.string(), v.minLength(LIMITS.minTokenLength), v.maxLength(LIMITS.maxTokenLength)),
+    ),
+    v.minLength(1),
+    v.maxLength(LIMITS.maxTokens),
+  ),
+  knowledgeType: knowledgeTypeSchema,
+  topicIds: idList(LIMITS.maxTopicIds),
+  sourceIds: idList(LIMITS.maxSourceIds, 1),
+  updatedAt: v.pipe(v.string(), v.minLength(20), v.maxLength(40)),
+})

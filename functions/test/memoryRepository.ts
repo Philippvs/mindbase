@@ -1,0 +1,168 @@
+import type {
+  IndexScan,
+  IndexScanPage,
+  MindbaseRepository,
+  MindbaseTransaction,
+} from '../lib/domain/repository.js'
+import type {
+  SearchIndexEntry,
+  StoredKnowledge,
+  StoredRelationship,
+  StoredSource,
+  StoredTopic,
+} from '../lib/domain/types.js'
+import { LIMITS } from '../lib/domain/limits.js'
+
+export class MemoryMindbaseRepository implements MindbaseRepository {
+  private readonly knowledge = new Map<string, StoredKnowledge>()
+  private readonly sources = new Map<string, StoredSource>()
+  private readonly topics = new Map<string, StoredTopic>()
+  private readonly relationships = new Map<string, StoredRelationship>()
+  private readonly index = new Map<string, SearchIndexEntry>()
+
+  knowledgeCount(): number {
+    return this.knowledge.size
+  }
+
+  sourceCount(): number {
+    return this.sources.size
+  }
+
+  async transact<T>(fn: (tx: MindbaseTransaction) => Promise<T>): Promise<T> {
+    const staged = {
+      knowledge: new Map<string, StoredKnowledge>(),
+      sources: new Map<string, StoredSource>(),
+      topics: new Map<string, StoredTopic>(),
+      relationships: new Map<string, StoredRelationship>(),
+      index: new Map<string, SearchIndexEntry>(),
+    }
+    let writing = false
+    const guard = (): void => {
+      if (writing) throw new Error('Reads must happen before writes.')
+    }
+    const tx: MindbaseTransaction = {
+      getKnowledge: async (id) => {
+        guard()
+        return this.knowledge.get(id) ?? null
+      },
+      findKnowledgeByDedupeKey: async (dedupeKey) => {
+        guard()
+        return [...this.knowledge.values()].find((item) => item.dedupeKey === dedupeKey) ?? null
+      },
+      findSourceByDedupeKey: async (dedupeKey) => {
+        guard()
+        return [...this.sources.values()].find((item) => item.dedupeKey === dedupeKey) ?? null
+      },
+      findTopicByDedupeKey: async (dedupeKey) => {
+        guard()
+        return [...this.topics.values()].find((item) => item.dedupeKey === dedupeKey) ?? null
+      },
+      getTopics: async (ids) => {
+        guard()
+        return ids.flatMap((id) => {
+          const topic = this.topics.get(id)
+          return topic ? [topic] : []
+        })
+      },
+      getRelationship: async (id) => {
+        guard()
+        return this.relationships.get(id) ?? null
+      },
+      stageSource: (source) => {
+        writing = true
+        staged.sources.set(source.id, source)
+      },
+      stageKnowledge: (item) => {
+        writing = true
+        staged.knowledge.set(item.id, item)
+      },
+      stageTopic: (topic) => {
+        writing = true
+        staged.topics.set(topic.id, topic)
+      },
+      stageRelationship: (relationship) => {
+        writing = true
+        staged.relationships.set(relationship.id, relationship)
+      },
+      stageIndex: (entry) => {
+        writing = true
+        staged.index.set(entry.id, entry)
+      },
+    }
+
+    const result = await fn(tx)
+    for (const [id, value] of staged.sources) this.sources.set(id, value)
+    for (const [id, value] of staged.knowledge) this.knowledge.set(id, value)
+    for (const [id, value] of staged.topics) this.topics.set(id, value)
+    for (const [id, value] of staged.relationships) this.relationships.set(id, value)
+    for (const [id, value] of staged.index) this.index.set(id, value)
+    return result
+  }
+
+  async getKnowledge(id: string): Promise<StoredKnowledge | null> {
+    return this.knowledge.get(id) ?? null
+  }
+
+  async getKnowledgeMany(ids: readonly string[]): Promise<StoredKnowledge[]> {
+    return ids.flatMap((id) => {
+      const item = this.knowledge.get(id)
+      return item ? [item] : []
+    })
+  }
+
+  async getSources(ids: readonly string[]): Promise<StoredSource[]> {
+    return ids.flatMap((id) => {
+      const item = this.sources.get(id)
+      return item ? [item] : []
+    })
+  }
+
+  async getTopics(ids: readonly string[]): Promise<StoredTopic[]> {
+    return ids.flatMap((id) => {
+      const item = this.topics.get(id)
+      return item ? [item] : []
+    })
+  }
+
+  async listRelationshipsTouching(knowledgeIds: readonly string[]): Promise<StoredRelationship[]> {
+    const ids = new Set(knowledgeIds)
+    return [...this.relationships.values()]
+      .filter((item) => ids.has(item.fromKnowledgeId) || ids.has(item.toKnowledgeId))
+      .slice(0, LIMITS.maxRelationshipsReturned)
+  }
+
+  async scanIndex(scan: IndexScan): Promise<IndexScanPage> {
+    const pageSize = Math.min(Math.max(scan.limit, 1), LIMITS.scanPageSize)
+    const ranked = [...this.index.values()]
+      .filter((entry) => entry.entityType === 'knowledge' && entry.tokens.includes(scan.token))
+      .filter((entry) => (scan.after ? isAfterCursor(entry, scan.after) : true))
+      .sort(byRecent)
+    return {
+      entries: ranked.slice(0, pageSize),
+      exhausted: ranked.length <= pageSize,
+    }
+  }
+}
+
+function byRecent(left: SearchIndexEntry, right: SearchIndexEntry): number {
+  if (left.updatedAt !== right.updatedAt) return left.updatedAt < right.updatedAt ? 1 : -1
+  if (left.id === right.id) return 0
+  return left.id < right.id ? 1 : -1
+}
+
+function isAfterCursor(
+  entry: SearchIndexEntry,
+  cursor: { updatedAt: string; id: string },
+): boolean {
+  if (entry.updatedAt < cursor.updatedAt) return true
+  if (entry.updatedAt > cursor.updatedAt) return false
+  return entry.id < cursor.id
+}
+
+export function tickingClock(start = '2026-01-01T00:00:00.000Z'): () => Date {
+  let tick = Date.parse(start)
+  return () => {
+    tick += 1000
+    return new Date(tick)
+  }
+}

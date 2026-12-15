@@ -1,0 +1,187 @@
+import { DomainError } from '../../shared/errors'
+import { definedFields, parseInput } from '../../shared/validation'
+import { LIMITS } from '../limits'
+import type { MindbaseRepository } from '../repository'
+import { contextInputSchema, searchInputSchema } from '../schemas'
+import type {
+  Knowledge,
+  KnowledgeHit,
+  Provenance,
+  Relationship,
+  SearchIndexEntry,
+  SearchPage,
+  Source,
+} from '../types'
+import { decodeCursor, encodeCursor, queryFingerprint } from './cursor'
+import { tokenize } from './tokenizer'
+
+export interface ContextItem {
+  id: string
+  type: Knowledge['type']
+  title: string
+  summary: string
+  sourceIds: string[]
+  topicIds: string[]
+  provenance: Provenance
+  sources: Array<Pick<Source, 'id' | 'type' | 'title' | 'url'>>
+}
+
+export interface ContextResult {
+  items: ContextItem[]
+  relationships: Relationship[]
+}
+
+/**
+ * Lexical AND search over the per-user index.
+ *
+ * One Firestore query uses array-contains on the longest query token, ordered
+ * by updatedAt then id, both descending. Remaining tokens, topics, and types
+ * are filtered in memory. A request reads at most {@link LIMITS.maxCandidates}
+ * index documents. This is not semantic search. Words past the token cap, and
+ * different word forms, do not match.
+ */
+export class SearchService {
+  constructor(private readonly repo: MindbaseRepository) {}
+
+  async search(input: unknown): Promise<SearchPage> {
+    const parsed = parseInput(searchInputSchema, input)
+    const tokens = tokenize(parsed.query)
+    if (tokens.length === 0) {
+      throw new DomainError('validation', 'The query has no searchable terms.')
+    }
+    if (tokens.length > LIMITS.maxQueryTokens) {
+      throw new DomainError('validation', `Use at most ${LIMITS.maxQueryTokens} search terms.`)
+    }
+
+    const topicIds = parsed.topicIds ?? []
+    const types = parsed.types ?? []
+    const limit = parsed.limit ?? LIMITS.searchDefault
+    const fingerprint = queryFingerprint({ tokens, topicIds, types })
+    const cursor = parsed.cursor ? decodeCursor(parsed.cursor, fingerprint) : undefined
+    const selective = selectiveToken(tokens)
+
+    const results: KnowledgeHit[] = []
+    let position = cursor ? { updatedAt: cursor.updatedAt, id: cursor.id } : undefined
+    let scanned = 0
+    let reachedEnd = false
+
+    while (results.length < limit && scanned < LIMITS.maxCandidates) {
+      const page = await this.repo.scanIndex({
+        token: selective,
+        after: position,
+        limit: LIMITS.scanPageSize,
+      })
+      if (page.entries.length === 0) {
+        reachedEnd = true
+        break
+      }
+
+      let stop = false
+      for (let index = 0; index < page.entries.length; index += 1) {
+        const entry = page.entries[index]
+        if (!entry) continue
+        scanned += 1
+        position = { updatedAt: entry.updatedAt, id: entry.id }
+        if (matches(entry, tokens, topicIds, types)) results.push(toHit(entry))
+        const full = results.length >= limit || scanned >= LIMITS.maxCandidates
+        if (full) {
+          if (page.exhausted && index === page.entries.length - 1) reachedEnd = true
+          stop = true
+          break
+        }
+      }
+
+      if (!stop && page.exhausted) reachedEnd = true
+      if (stop || page.exhausted) break
+    }
+
+    const nextCursor =
+      !reachedEnd && position ? encodeCursor({ fingerprint, ...position }) : undefined
+    return nextCursor ? { results, nextCursor } : { results }
+  }
+
+  async getContext(input: unknown): Promise<ContextResult> {
+    const parsed = parseInput(contextInputSchema, input)
+    const page = await this.search({
+      query: parsed.query,
+      topicIds: parsed.topicIds,
+      limit: parsed.limit,
+    })
+    const ids = page.results.map((hit) => hit.id)
+    const knowledge = await this.repo.getKnowledgeMany(ids)
+    const byId = new Map(knowledge.map((item) => [item.id, item]))
+    const ordered = ids.flatMap((id) => {
+      const item = byId.get(id)
+      return item ? [item] : []
+    })
+    const sourceIds = [...new Set(ordered.flatMap((item) => item.sourceIds))].slice(
+      0,
+      LIMITS.maxContextSources,
+    )
+    const [sources, relationships] = await Promise.all([
+      this.repo.getSources(sourceIds),
+      this.repo.listRelationshipsTouching(ids),
+    ])
+    const sourceById = new Map(sources.map((source) => [source.id, source]))
+    const idSet = new Set(ids)
+    const linked = relationships
+      .filter((item) => idSet.has(item.fromKnowledgeId) && idSet.has(item.toKnowledgeId))
+      .slice(0, LIMITS.maxRelationshipsReturned)
+
+    return {
+      items: ordered.map((item) => ({
+        id: item.id,
+        type: item.type,
+        title: item.title,
+        summary: item.summary,
+        sourceIds: item.sourceIds,
+        topicIds: item.topicIds,
+        provenance: item.provenance,
+        sources: item.sourceIds.flatMap((sourceId) => {
+          const source = sourceById.get(sourceId)
+          return source
+            ? [
+                definedFields({
+                  id: source.id,
+                  type: source.type,
+                  title: source.title,
+                  url: source.url,
+                }),
+              ]
+            : []
+        }),
+      })),
+      relationships: linked,
+    }
+  }
+}
+
+function selectiveToken(tokens: readonly string[]): string {
+  return (
+    [...tokens].sort((left, right) => right.length - left.length || left.localeCompare(right))[0] ??
+    tokens[0] ??
+    ''
+  )
+}
+
+function matches(
+  entry: SearchIndexEntry,
+  tokens: readonly string[],
+  topicIds: readonly string[],
+  types: readonly string[],
+): boolean {
+  if (!tokens.every((token) => entry.tokens.includes(token))) return false
+  if (types.length > 0 && !types.includes(entry.knowledgeType)) return false
+  return topicIds.every((topicId) => entry.topicIds.includes(topicId))
+}
+
+function toHit(entry: SearchIndexEntry): KnowledgeHit {
+  return {
+    id: entry.entityId,
+    title: entry.title,
+    summary: entry.summary,
+    type: entry.knowledgeType,
+    sourceIds: entry.sourceIds,
+    topicIds: entry.topicIds,
+  }
+}

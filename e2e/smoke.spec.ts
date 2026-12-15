@@ -6,7 +6,7 @@ test.describe('smoke @smoke', () => {
   test('home page loads against emulators', async ({ page }) => {
     await page.goto('/')
 
-    await expect(page.getByRole('heading', { name: 'React Firebase Template' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Mindbase' })).toBeVisible()
     await expect(page.getByText('Connected to local Firebase emulators.')).toBeVisible()
     await expect(page.getByText('Template is ready.')).toBeVisible()
     await expect(page.getByText('Not signed in')).toBeVisible()

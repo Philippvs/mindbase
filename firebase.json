@@ -4,6 +4,42 @@
     "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
     "rewrites": [
       {
+        "source": "/mcp",
+        "function": { "functionId": "mcp", "region": "europe-west8" }
+      },
+      {
+        "source": "/mcp/**",
+        "function": { "functionId": "mcp", "region": "europe-west8" }
+      },
+      {
+        "source": "/.well-known/oauth-protected-resource",
+        "function": { "functionId": "mcp", "region": "europe-west8" }
+      },
+      {
+        "source": "/.well-known/oauth-protected-resource/**",
+        "function": { "functionId": "mcp", "region": "europe-west8" }
+      },
+      {
+        "source": "/.well-known/oauth-authorization-server",
+        "function": { "functionId": "oauth", "region": "europe-west8" }
+      },
+      {
+        "source": "/.well-known/openid-configuration",
+        "function": { "functionId": "oauth", "region": "europe-west8" }
+      },
+      {
+        "source": "/oauth/authorize",
+        "function": { "functionId": "oauth", "region": "europe-west8" }
+      },
+      {
+        "source": "/oauth/token",
+        "function": { "functionId": "oauth", "region": "europe-west8" }
+      },
+      {
+        "source": "/oauth/decision",
+        "function": { "functionId": "oauth", "region": "europe-west8" }
+      },
+      {
         "source": "**",
         "destination": "/index.html"
       }
@@ -39,8 +75,13 @@
   },
   "auth": {
     "providers": {
-      "emailPassword": true
-    }
+      "emailPassword": true,
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "Mindbase",
+        "supportEmail": "philipp.von.spinn@gmail.com"
+      }
+    },
+    "authorizedDomains": ["localhost", "philipps-mind.web.app", "philipps-mind.firebaseapp.com"]
   },
   "firestore": {
     "rules": "firestore.rules",

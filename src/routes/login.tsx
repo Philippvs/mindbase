@@ -3,6 +3,7 @@ import { createRoute, useNavigate } from '@tanstack/react-router'
 import * as v from 'valibot'
 
 import { optionalSearchParam } from '../data/schemas'
+import { usesEmulators } from '../firebase'
 import { LoginPage } from '../pages/LoginPage'
 import { rootRoute } from './root'
 
@@ -16,6 +17,7 @@ const LoginRoute: React.FunctionComponent = () => {
 
   return (
     <LoginPage
+      showEmailSignIn={usesEmulators}
       onSuccess={() => {
         void navigate({ to: redirect && redirect.startsWith('/') ? redirect : '/' })
       }}

@@ -15,6 +15,45 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['email', 'displayName', 'role', 'createdAt'])
         && request.resource.data.role == 'user';
       allow update, delete: if false;
+
+      // Knowledge writes go through the backend so the search index stays with the entry.
+      // The owner can read. Client writes are denied. Another user's path is denied.
+      match /sources/{sourceId} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
+
+      match /knowledge/{knowledgeId} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
+
+      match /topics/{topicId} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
+
+      match /relationships/{relationshipId} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
+
+      match /search_index/{indexId} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
+    }
+
+    match /oauth_requests/{requestId} {
+      allow read, write: if false;
+    }
+
+    match /oauth_codes/{codeId} {
+      allow read, write: if false;
+    }
+
+    match /oauth_refresh/{tokenId} {
+      allow read, write: if false;
     }
   }
 }

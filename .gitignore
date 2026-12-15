@@ -19,8 +19,9 @@ functions/lib
 .env.*
 !.env.example
 
-# Emulator persistence
+# Emulator persistence and Hosting deploy cache
 emulator-data/
+.firebase/
 
 # Editor
 .vscode/*

@@ -12,7 +12,7 @@ const RootRoute: React.FunctionComponent = () => {
 
   return (
     <AppShell
-      title="App Template"
+      title="Mindbase"
       email={user?.email ?? null}
       onHomeClick={() => {
         void navigate({ to: '/' })
