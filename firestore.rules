@@ -47,6 +47,21 @@ service cloud.firestore {
         allow read: if isOwner(userId);
         allow write: if false;
       }
+
+      match /analysis_runs/{runId} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
+
+      match /analysis_queue/{itemId} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
+
+      match /analysis_settings/{settingId} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
     }
 
     match /oauth_requests/{requestId} {

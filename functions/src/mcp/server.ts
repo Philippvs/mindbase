@@ -13,7 +13,10 @@ const INSTRUCTIONS = [
   'Reuse topics with upsert_topic. save_discussion does not create topics.',
   'claimKind says how a statement sits against its source. It is not the knowledge type.',
   'Full text comes from get_knowledge. Search and context return summaries.',
-  'Create a relationship only when one entry uses another, and only when the user asks for that link. Do not link entries only because they share a topic.',
+  'Create a relationship only when one entry uses another, and only when the user asks for that link. Do not link entries only because they share a topic or similar words.',
+  'You judge meaning. Mindbase does not. start_analysis returns context. record_analysis stores your classifications and syntheses as proposals. review_proposal is how the user accepts them.',
+  'Classifications are aligned, complementary, contradictory, and different_scope. A shared word is not a classification. A contradiction needs the same subject and comparable conditions.',
+  'Analysis proposals are not knowledge. Do not invent sources, authors, or links.',
   'A reused record was not changed. A conflict was not overwritten.',
 ].join(' ')
 

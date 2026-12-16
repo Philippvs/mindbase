@@ -1,3 +1,4 @@
+import type { AnalysisQueueItem, AnalysisRun, AnalysisSettings } from './analysis/types'
 import type {
   SearchIndexEntry,
   StoredKnowledge,
@@ -57,4 +58,13 @@ export interface MindbaseRepository {
   listRelationships(): Promise<StoredRelationship[]>
   scanIndex(scan: IndexScan): Promise<IndexScanPage>
   scanIndexByTopic(scan: TopicIndexScan): Promise<IndexScanPage>
+  getAnalysisRun(id: string): Promise<AnalysisRun | null>
+  listAnalysisRuns(limit: number): Promise<AnalysisRun[]>
+  saveAnalysisRun(run: AnalysisRun): Promise<void>
+  getAnalysisSettings(): Promise<AnalysisSettings>
+  saveAnalysisSettings(settings: AnalysisSettings): Promise<void>
+  enqueueAnalysis(items: readonly AnalysisQueueItem[]): Promise<void>
+  listAnalysisQueue(limit: number): Promise<AnalysisQueueItem[]>
+  removeAnalysisQueue(knowledgeIds: readonly string[]): Promise<void>
+  retryAnalysisQueue(knowledgeIds: readonly string[]): Promise<void>
 }

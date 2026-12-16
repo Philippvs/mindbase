@@ -3,13 +3,17 @@ import { getAuth } from 'firebase-admin/auth'
 import { getFirestore } from 'firebase-admin/firestore'
 import { defineSecret } from 'firebase-functions/params'
 import { HttpsError, onCall, onRequest } from 'firebase-functions/v2/https'
+import { onSchedule } from 'firebase-functions/v2/scheduler'
 import { type AuthInfo, type OAuthTokenVerifier } from '@modelcontextprotocol/server'
 import type { NodeMcpRequestHandler } from '@modelcontextprotocol/node'
 
 import { FirebaseIdTokenVerifier } from './auth/firebaseIdTokenVerifier'
+import { processAnalysisQueue } from './domain/analysis/processQueue'
 import { ID_PATTERN } from './domain/limits'
 import { createServices } from './domain/services'
+import { firestoreAnalysisQueue } from './firestore/analysisQueue'
 import { FirestoreMindbaseRepository } from './firestore/repository'
+import { DomainError } from './shared/errors'
 import { createMindbaseNodeHandler } from './mcp/http'
 import { MindbaseJwtVerifier } from './oauth/accessTokenVerifier'
 import { oauthSecretValue, oauthUrls } from './oauth/config'
@@ -65,6 +69,73 @@ function projectId(): string {
  * Minimal callable example. Replace with real domain callables.
  * Always re-check authorization inside functions — Admin SDK bypasses security rules.
  */
+function servicesForUid(uid: string) {
+  return createServices(new FirestoreMindbaseRepository(getFirestore(), uid))
+}
+
+function requireCallableUid(request: { auth?: { uid: string } | null }): string {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Sign in required.')
+  if (!ID_PATTERN.test(request.auth.uid)) throw new HttpsError('permission-denied', 'Invalid user.')
+  return request.auth.uid
+}
+
+function asHttps(error: unknown): never {
+  if (error instanceof DomainError) {
+    const code =
+      error.code === 'not_found'
+        ? 'not-found'
+        : error.code === 'conflict'
+          ? 'already-exists'
+          : 'invalid-argument'
+    throw new HttpsError(code, error.message)
+  }
+  console.error('Mindbase callable failed', error instanceof Error ? error.name : 'unknown')
+  throw new HttpsError('internal', 'The request could not be completed.')
+}
+
+const callable = { region, timeoutSeconds: 60, memory: '512MiB' as const }
+
+export const startAnalysis = onCall(callable, async (request) => {
+  try {
+    return await servicesForUid(requireCallableUid(request)).analysis.start(request.data)
+  } catch (error) {
+    asHttps(error)
+  }
+})
+
+export const reviewAnalysisProposal = onCall(callable, async (request) => {
+  try {
+    return await servicesForUid(requireCallableUid(request)).analysis.review(request.data)
+  } catch (error) {
+    asHttps(error)
+  }
+})
+
+export const setAnalysisAutomation = onCall({ region }, async (request) => {
+  try {
+    return await servicesForUid(requireCallableUid(request)).analysis.setSettings(request.data)
+  } catch (error) {
+    asHttps(error)
+  }
+})
+
+/** Daily batch. Does nothing until a user turns automation on. */
+export const analyzeKnowledgeQueue = onSchedule(
+  {
+    schedule: '0 3 * * *',
+    timeZone: 'Europe/Berlin',
+    region,
+    timeoutSeconds: 300,
+    memory: '512MiB',
+  },
+  async () => {
+    await processAnalysisQueue({
+      directory: firestoreAnalysisQueue(getFirestore()),
+      servicesFor: servicesForUid,
+    })
+  },
+)
+
 export const ping = onCall({ region }, (request) => {
   if (!request.auth) {
     throw new HttpsError('unauthenticated', 'Sign in required.')

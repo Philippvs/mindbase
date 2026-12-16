@@ -29,6 +29,11 @@ export class RelationshipService {
       const relationship: Relationship = {
         ...definedFields({
           description: parsed.description,
+          classification: parsed.classification,
+          confidence: parsed.confidence,
+          limitations: parsed.limitations,
+          claims: parsed.claims,
+          recordedBy: parsed.recordedBy,
         }),
         id,
         fromKnowledgeId: parsed.fromKnowledgeId,
@@ -38,6 +43,33 @@ export class RelationshipService {
       }
       tx.stageRelationship(relationship)
       return { relationship, status: 'created' }
+    })
+  }
+
+  /**
+   * Review acceptance writes the link. A reused link keeps its endpoints and
+   * receives the accepted rationale, because the user confirmed the correction.
+   */
+  async applyAccepted(input: unknown): Promise<Relationship> {
+    const created = await this.create(input)
+    if (created.status === 'created') return created.relationship
+    const parsed = parseInput(createRelationshipSchema, input)
+    return this.repo.transact(async (tx) => {
+      const current = await tx.getRelationship(created.relationship.id)
+      if (!current) throw new DomainError('not_found', 'Relationship was not found.')
+      const next: Relationship = {
+        ...current,
+        ...definedFields({
+          description: parsed.description,
+          classification: parsed.classification,
+          confidence: parsed.confidence,
+          limitations: parsed.limitations,
+          claims: parsed.claims,
+          recordedBy: parsed.recordedBy,
+        }),
+      }
+      tx.stageRelationship(next)
+      return next
     })
   }
 }

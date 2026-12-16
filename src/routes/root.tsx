@@ -17,6 +17,9 @@ const RootRoute: React.FunctionComponent = () => {
       onHomeClick={() => {
         void navigate({ to: '/' })
       }}
+      onAnalysisClick={() => {
+        void navigate({ to: '/analysis' })
+      }}
       onLoginClick={() => {
         void navigate({ to: '/login' })
       }}

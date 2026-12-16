@@ -54,6 +54,14 @@ test('security rules isolate the owner and keep profile constraints', async () =
   await assertFails(
     setDoc(doc(alice, 'users/rules-alice/migration_runs/run1'), { name: 'client write' }),
   )
+  await assertSucceeds(getDoc(doc(alice, 'users/rules-alice/analysis_runs/run1')))
+  await assertFails(
+    setDoc(doc(alice, 'users/rules-alice/analysis_runs/run1'), { status: 'client write' }),
+  )
+  await assertFails(setDoc(doc(alice, 'users/rules-alice/analysis_queue/k1'), { attempts: 0 }))
+  await assertFails(
+    setDoc(doc(alice, 'users/rules-alice/analysis_settings/config'), { enabled: true }),
+  )
   await assertFails(getDoc(doc(alice, 'oauth_codes/secret')))
 
   await assertSucceeds(setDoc(doc(alice, 'users/rules-alice'), profile))

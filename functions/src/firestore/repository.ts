@@ -1,5 +1,6 @@
 import {
   FieldPath,
+  FieldValue,
   Timestamp,
   type CollectionReference,
   type DocumentReference,
@@ -8,6 +9,12 @@ import {
   type Transaction,
 } from 'firebase-admin/firestore'
 
+import {
+  analysisQueueItemSchema,
+  analysisSettingsSchema,
+  storedAnalysisRunSchema,
+} from '../domain/analysis/recordSchema'
+import type { AnalysisQueueItem, AnalysisRun, AnalysisSettings } from '../domain/analysis/types'
 import { definedFields, parseInput } from '../shared/validation'
 import { ID_PATTERN, LIMITS } from '../domain/limits'
 import type {
@@ -166,6 +173,88 @@ export class FirestoreMindbaseRepository implements MindbaseRepository {
 
   searchIndex(): CollectionReference {
     return this.user().collection('search_index')
+  }
+
+  analysisRuns(): CollectionReference {
+    return this.user().collection('analysis_runs')
+  }
+
+  analysisQueue(): CollectionReference {
+    return this.user().collection('analysis_queue')
+  }
+
+  async getAnalysisRun(id: string): Promise<AnalysisRun | null> {
+    const snap = await this.analysisRuns().doc(id).get()
+    return snap.exists ? readAnalysis(snap) : null
+  }
+
+  async listAnalysisRuns(limit: number): Promise<AnalysisRun[]> {
+    const snap = await this.analysisRuns()
+      .orderBy('createdAt', 'desc')
+      .limit(Math.min(Math.max(limit, 1), LIMITS.searchMax))
+      .get()
+    return snap.docs.map(readAnalysis)
+  }
+
+  async saveAnalysisRun(run: AnalysisRun): Promise<void> {
+    await this.analysisRuns().doc(run.id).set(analysisToDoc(run))
+  }
+
+  async getAnalysisSettings(): Promise<AnalysisSettings> {
+    const snap = await this.user().collection('analysis_settings').doc('config').get()
+    if (!snap.exists) {
+      return {
+        enabled: false,
+        batchSize: LIMITS.analysisBatchDefault,
+        updatedAt: '1970-01-01T00:00:00.000Z',
+      }
+    }
+    return parseInput(analysisSettingsSchema, {
+      ...snap.data(),
+      updatedAt: iso(snap.data()?.updatedAt),
+    })
+  }
+
+  async saveAnalysisSettings(settings: AnalysisSettings): Promise<void> {
+    await this.user()
+      .collection('analysis_settings')
+      .doc('config')
+      .set({
+        enabled: settings.enabled,
+        batchSize: settings.batchSize,
+        updatedAt: stamp(settings.updatedAt),
+      })
+  }
+
+  async enqueueAnalysis(items: readonly AnalysisQueueItem[]): Promise<void> {
+    for (const item of items) {
+      const ref = this.analysisQueue().doc(item.knowledgeId)
+      const snap = await ref.get()
+      if (snap.exists) continue
+      await ref.set(queueToDoc(item))
+    }
+  }
+
+  async listAnalysisQueue(limit: number): Promise<AnalysisQueueItem[]> {
+    const snap = await this.analysisQueue()
+      .orderBy('enqueuedAt', 'asc')
+      .limit(Math.min(Math.max(limit, 1), LIMITS.analysisQueueClaim))
+      .get()
+    return snap.docs.map(readQueueItem)
+  }
+
+  async removeAnalysisQueue(knowledgeIds: readonly string[]): Promise<void> {
+    await Promise.all(knowledgeIds.map((id) => this.analysisQueue().doc(id).delete()))
+  }
+
+  async retryAnalysisQueue(knowledgeIds: readonly string[]): Promise<void> {
+    await Promise.all(
+      knowledgeIds.map((id) =>
+        this.analysisQueue()
+          .doc(id)
+          .update({ attempts: FieldValue.increment(1) }),
+      ),
+    )
   }
 
   private user() {
@@ -401,8 +490,69 @@ function relationshipToDoc(relationship: StoredRelationship): Record<string, unk
     toKnowledgeId: relationship.toKnowledgeId,
     type: relationship.type,
     description: relationship.description,
+    classification: relationship.classification,
+    confidence: relationship.confidence,
+    limitations: relationship.limitations,
+    claims: relationship.claims,
+    recordedBy: relationship.recordedBy,
     createdAt: stamp(relationship.createdAt),
   })
+}
+
+function readAnalysis(snap: DocumentSnapshot): AnalysisRun {
+  const data = snap.data()
+  if (!data) throw new Error('Stored document is empty.')
+  return parseInput(storedAnalysisRunSchema, {
+    ...data,
+    id: snap.id,
+    createdAt: iso(data.createdAt),
+    updatedAt: iso(data.updatedAt),
+    startedAt: data.startedAt ? iso(data.startedAt) : undefined,
+    completedAt: data.completedAt ? iso(data.completedAt) : undefined,
+  })
+}
+
+function readQueueItem(snap: DocumentSnapshot): AnalysisQueueItem {
+  const data = snap.data()
+  if (!data) throw new Error('Stored document is empty.')
+  return parseInput(analysisQueueItemSchema, {
+    ...data,
+    knowledgeId: snap.id,
+    enqueuedAt: iso(data.enqueuedAt),
+  })
+}
+
+function analysisToDoc(run: AnalysisRun): Record<string, unknown> {
+  const stripped = stripUndefined({
+    ...run,
+    createdAt: stamp(run.createdAt),
+    updatedAt: stamp(run.updatedAt),
+    startedAt: run.startedAt ? stamp(run.startedAt) : undefined,
+    completedAt: run.completedAt ? stamp(run.completedAt) : undefined,
+  })
+  return stripped as Record<string, unknown>
+}
+
+function queueToDoc(item: AnalysisQueueItem): Record<string, unknown> {
+  return {
+    knowledgeId: item.knowledgeId,
+    topicIds: item.topicIds,
+    enqueuedAt: stamp(item.enqueuedAt),
+    attempts: item.attempts,
+  }
+}
+
+function stripUndefined(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripUndefined)
+  if (value instanceof Timestamp) return value
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([, item]) => item !== undefined)
+        .map(([key, item]) => [key, stripUndefined(item)]),
+    )
+  }
+  return value
 }
 
 function indexToDoc(entry: SearchIndexEntry): Record<string, unknown> {

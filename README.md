@@ -123,16 +123,23 @@ Authorization server metadata is at `https://philipps-mind.web.app/.well-known/o
 
 ### Tools
 
-| Tool                  | Result                                                                                               |
-| --------------------- | ---------------------------------------------------------------------------------------------------- |
-| `search_knowledge`    | Compact hits. Default 5. Maximum 20. Pass `cursor` to continue. A topic id can replace the query.    |
-| `get_knowledge`       | Full text, sources, topics, and relationships for one id.                                            |
-| `get_context`         | Short context: provenance, topics, sources, and links. No full text. No database export.             |
-| `save_discussion`     | One discussion source and 1 to 10 findings. The result says created, reused, or conflict.            |
-| `update_knowledge`    | Changes the fields you send, including sources, topics, and `claimKind`. Refreshes the search index. |
-| `create_relationship` | Links two existing entries. The same link is reused. A self-link is rejected.                        |
-| `upsert_source`       | Creates or reuses a source. A discussion can link original sources.                                  |
-| `upsert_topic`        | Creates or reuses a topic by name or alias.                                                          |
+| Tool                      | Result                                                                                               |
+| ------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `search_knowledge`        | Compact hits. Default 5. Maximum 20. Pass `cursor` to continue. A topic id can replace the query.    |
+| `get_knowledge`           | Full text, sources, topics, and relationships for one id.                                            |
+| `get_context`             | Short context: provenance, topics, sources, and links. No full text. No database export.             |
+| `save_discussion`         | One discussion source and 1 to 10 findings. The result says created, reused, or conflict.            |
+| `update_knowledge`        | Changes the fields you send, including sources, topics, and `claimKind`. Refreshes the search index. |
+| `create_relationship`     | Links two existing entries. The same link is reused. A self-link is rejected.                        |
+| `upsert_source`           | Creates or reuses a source. A discussion can link original sources.                                  |
+| `upsert_topic`            | Creates or reuses a topic by name or alias.                                                          |
+| `find_candidates`         | Related entries by shared terms. A shared topic alone is not a hit.                                  |
+| `start_analysis`          | Prepares context for ChatGPT. Does not judge meaning and does not store a link.                      |
+| `record_analysis`         | Stores a ChatGPT judgment as a proposal. Does not accept it.                                         |
+| `get_analysis`            | One analysis run, including proposals and their sources.                                             |
+| `list_analyses`           | Recent analysis runs.                                                                                |
+| `review_proposal`         | Accept, reject, or edit a proposal. Accept is the only path that stores it.                          |
+| `set_analysis_automation` | Turns scheduled context preparation on or off. Off is the default.                                   |
 
 A reused record is unchanged. A conflict has the same type and title but different content. The function does not overwrite it and does not create a second document.
 
@@ -140,14 +147,17 @@ A reused record is unchanged. A conflict has the same type and title but differe
 
 All knowledge data is under `users/{uid}`.
 
-| Collection       | Contents                                                                                                                 |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `sources`        | A book, article, study, podcast, discussion, note, project, or other origin. A discussion can point at original sources. |
-| `knowledge`      | One finding, principle, hypothesis, interpretation, question, or observation. Optional `provenance.claimKind`.           |
-| `topics`         | A named area, with optional aliases. `save_discussion` does not create topics.                                           |
-| `relationships`  | An explicit link between two knowledge entries.                                                                          |
-| `search_index`   | Derived tokens for lexical search, including topic names and aliases. The knowledge document stays the source of truth.  |
-| `migration_runs` | A record of an operator backfill. The owner can read it. Client writes are denied.                                       |
+| Collection          | Contents                                                                                                                 |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `sources`           | A book, article, study, podcast, discussion, note, project, or other origin. A discussion can point at original sources. |
+| `knowledge`         | One finding, principle, hypothesis, interpretation, question, or observation. Optional `provenance.claimKind`.           |
+| `topics`            | A named area, with optional aliases. `save_discussion` does not create topics.                                           |
+| `relationships`     | An explicit link between two knowledge entries.                                                                          |
+| `search_index`      | Derived tokens for lexical search, including topic names and aliases. The knowledge document stays the source of truth.  |
+| `migration_runs`    | A record of an operator backfill. The owner can read it. Client writes are denied.                                       |
+| `analysis_runs`     | One analysis pass: proposals, contradictions, syntheses, model, and status. Not knowledge until accepted.                |
+| `analysis_queue`    | New entries waiting for a scheduled context pass. Written only while automation is on.                                   |
+| `analysis_settings` | `enabled` and `batchSize` for that user. Missing means off.                                                              |
 
 The owner can read these documents. Client writes are denied, so the index cannot drift from the entry. The function writes with the Admin SDK only after the token maps to that uid. Another uid is a different path, so a cross-user read is not found.
 
@@ -162,6 +172,18 @@ The function folds case. It folds German umlauts (`ä` becomes `ae`, `ö` become
 Firestore reads index rows that contain the longest term, with `array-contains`. When the other terms, the topic filter, and the type filter all match, the function keeps the row. Sort order is newest `updatedAt`, then document id. One request reads at most 100 index rows. A cursor continues that same query. When the query changes, the function rejects the cursor.
 
 A different word form does not match. A word past the 200 token cap does not match. Put the claim in the title or the summary.
+
+`find_candidates` uses the same index. It keeps an entry when at least two distinctive terms overlap. `search_knowledge` still requires every term. Neither tool is semantic search.
+
+### Analysis
+
+The signed-in review page is `/analysis`. A proposal is not a knowledge entry and not a relationship. Accept stores a relationship through the same path as `create_relationship`, or a derived synthesis through `save_discussion` with `claimKind: derived`. Reject stores nothing. An existing title is not overwritten.
+
+ChatGPT classifies the entries. Mindbase does not. `start_analysis` returns the entries, the sources, and the existing links. `record_analysis` stores the judgment. The model id is `chatgpt-mcp`. Shared words only select candidates. They are not a classification. Sources and authors are copied from the entries. `get_analysis` accepts the run id or a proposal id from one of the 20 newest runs.
+
+Automatic context preparation is off until `set_analysis_automation` sets `enabled` to true. New entries are then queued. A daily job prepares one small batch per user with candidate search. It does not judge meaning and it does not read the whole collection. Turn it off to stop new queue items. The schedule still deploys. With the switch off it does not start a run.
+
+Details are in [docs/knowledge-analysis.md](docs/knowledge-analysis.md).
 
 ### Authentication
 

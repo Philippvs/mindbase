@@ -5,6 +5,9 @@ export type QueryVisibility = 'public' | 'private'
 export const queryRootVisibility = {
   health: 'public',
   userProfile: 'private',
+  analysisRuns: 'private',
+  knowledgeTitles: 'private',
+  analysisSettings: 'private',
 } as const
 
 export type QueryRoot = keyof typeof queryRootVisibility

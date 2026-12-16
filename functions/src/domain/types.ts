@@ -1,10 +1,22 @@
-import type { CLAIM_KINDS, KNOWLEDGE_TYPES, RELATIONSHIP_TYPES, SOURCE_TYPES } from './limits'
+import type {
+  ANALYSIS_CLASSIFICATIONS,
+  CLAIM_KINDS,
+  KNOWLEDGE_TYPES,
+  RELATIONSHIP_TYPES,
+  SOURCE_TYPES,
+} from './limits'
 
 export type KnowledgeType = (typeof KNOWLEDGE_TYPES)[number]
 export type SourceType = (typeof SOURCE_TYPES)[number]
 export type RelationshipType = (typeof RELATIONSHIP_TYPES)[number]
 export type ClaimKind = (typeof CLAIM_KINDS)[number]
+export type AnalysisClassification = (typeof ANALYSIS_CLASSIFICATIONS)[number]
 export type RecordStatus = 'created' | 'reused' | 'conflict'
+
+export interface CitedClaim {
+  knowledgeId: string
+  claim: string
+}
 
 export interface Provenance {
   origin: string
@@ -74,6 +86,12 @@ export interface Relationship {
   toKnowledgeId: string
   type: RelationshipType
   description?: string
+  classification?: AnalysisClassification
+  confidence?: number
+  limitations?: string[]
+  claims?: CitedClaim[]
+  /** Set when ChatGPT recorded the judgment. A direct link can omit it. */
+  recordedBy?: 'chatgpt'
   createdAt: string
 }
 

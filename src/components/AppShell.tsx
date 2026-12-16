@@ -5,6 +5,7 @@ export type AppShellProps = {
   title: string
   email: string | null
   onHomeClick: () => void
+  onAnalysisClick: () => void
   onLoginClick: () => void
   onSignOutClick: () => void
   children: React.ReactNode
@@ -14,6 +15,7 @@ export const AppShell: React.FunctionComponent<AppShellProps> = ({
   title,
   email,
   onHomeClick,
+  onAnalysisClick,
   onLoginClick,
   onSignOutClick,
   children,
@@ -40,6 +42,9 @@ export const AppShell: React.FunctionComponent<AppShellProps> = ({
           </Typography>
           {email ? (
             <>
+              <Button color="inherit" onClick={onAnalysisClick}>
+                Review
+              </Button>
               <Typography variant="body2">{email}</Typography>
               <Button color="inherit" onClick={onSignOutClick}>
                 Sign out

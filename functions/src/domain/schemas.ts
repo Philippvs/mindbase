@@ -1,6 +1,7 @@
 import * as v from 'valibot'
 
 import {
+  ANALYSIS_CLASSIFICATIONS,
   CLAIM_KINDS,
   ID_PATTERN,
   KNOWLEDGE_TYPES,
@@ -183,12 +184,26 @@ export const setOriginalSourcesSchema = v.object({
   originalSourceIds: idList(LIMITS.maxSourceIds),
 })
 
+const citedClaimSchema = v.object({
+  knowledgeId: idSchema,
+  claim: text(LIMITS.summaryMax),
+})
+
+const relationshipDetailsSchema = {
+  description: optionalText(LIMITS.relationshipDescriptionMax),
+  classification: v.optional(v.picklist(ANALYSIS_CLASSIFICATIONS)),
+  confidence: v.optional(v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(1))),
+  limitations: v.optional(v.pipe(v.array(text(300)), v.maxLength(5))),
+  claims: v.optional(v.pipe(v.array(citedClaimSchema), v.maxLength(6))),
+  recordedBy: v.optional(v.literal('chatgpt')),
+}
+
 export const createRelationshipSchema = v.pipe(
   v.object({
     fromKnowledgeId: idSchema,
     toKnowledgeId: idSchema,
     type: relationshipTypeSchema,
-    description: optionalText(LIMITS.relationshipDescriptionMax),
+    ...relationshipDetailsSchema,
   }),
   v.check(
     (value) => value.fromKnowledgeId !== value.toKnowledgeId,
@@ -198,6 +213,19 @@ export const createRelationshipSchema = v.pipe(
 
 const limitSchema = v.optional(
   v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(LIMITS.searchMax)),
+)
+
+export const candidateInputSchema = v.pipe(
+  v.object({
+    knowledgeId: v.optional(idSchema),
+    query: v.optional(text(LIMITS.queryMax)),
+    topicIds: v.optional(idList(LIMITS.maxTopicIds)),
+    limit: limitSchema,
+  }),
+  v.check(
+    (value) => value.knowledgeId !== undefined || value.query !== undefined,
+    'Provide a knowledge id or a query.',
+  ),
 )
 
 export const searchInputSchema = v.pipe(
@@ -273,7 +301,7 @@ export const storedRelationshipSchema = v.object({
   fromKnowledgeId: idSchema,
   toKnowledgeId: idSchema,
   type: relationshipTypeSchema,
-  description: optionalText(LIMITS.relationshipDescriptionMax),
+  ...relationshipDetailsSchema,
   createdAt: v.pipe(v.string(), v.minLength(20), v.maxLength(40)),
 })
 

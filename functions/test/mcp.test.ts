@@ -138,10 +138,17 @@ describe('mcp http', { concurrency: 1 }, () => {
       const listed = await client.listTools()
       assert.deepEqual(listed.tools.map((tool) => tool.name).sort(), [
         'create_relationship',
+        'find_candidates',
+        'get_analysis',
         'get_context',
         'get_knowledge',
+        'list_analyses',
+        'record_analysis',
+        'review_proposal',
         'save_discussion',
         'search_knowledge',
+        'set_analysis_automation',
+        'start_analysis',
         'update_knowledge',
         'upsert_source',
         'upsert_topic',
@@ -185,7 +192,7 @@ describe('mcp http', { concurrency: 1 }, () => {
     const { client, contentType } = await connect('alice-token', 'auto')
     try {
       const listed = await client.listTools()
-      assert.equal(listed.tools.length, 8)
+      assert.equal(listed.tools.length, 15)
       assert.match(contentType, /text\/event-stream|application\/json/)
     } finally {
       await client.close()
@@ -354,6 +361,111 @@ describe('mcp http', { concurrency: 1 }, () => {
         arguments: { knowledgeId: id, sourceIds: ['missing-source'] },
       })
       assert.equal(rejected.isError, true)
+    } finally {
+      await client.close()
+    }
+  })
+
+  test('analysis proposes a link and does not store it until review', async () => {
+    const { client } = await connect('cara-token', 'legacy')
+    try {
+      const saved = payload(
+        await client.callTool({
+          name: 'save_discussion',
+          arguments: {
+            source: { type: 'discussion', title: 'Analysis notes' },
+            knowledge: [
+              {
+                type: 'finding',
+                title: 'Calibration teams',
+                content: 'Forecast calibration raises accuracy in superforecasting teams.',
+                summary: 'Forecast calibration raises accuracy in teams.',
+              },
+              {
+                type: 'finding',
+                title: 'Calibration practice',
+                content: 'Forecast calibration raises accuracy in superforecasting practice.',
+                summary: 'Forecast calibration raises accuracy in practice.',
+              },
+            ],
+          },
+        }),
+      ) as { knowledge: Array<{ id: string }> }
+      const ids = saved.knowledge.map((item) => item.id)
+      const left = ids[0]
+      const right = ids[1]
+      assert.ok(left && right)
+      const prepared = payload(
+        await client.callTool({
+          name: 'start_analysis',
+          arguments: { knowledgeIds: ids },
+        }),
+      ) as {
+        status: string
+        model: string
+        id: string
+        relationshipProposals: unknown[]
+      }
+      assert.equal(prepared.status, 'completed')
+      assert.equal(prepared.model, 'chatgpt-mcp')
+      assert.equal(prepared.relationshipProposals.length, 0)
+      const run = payload(
+        await client.callTool({
+          name: 'record_analysis',
+          arguments: {
+            runId: prepared.id,
+            judgments: [
+              {
+                knowledgeIds: [left, right],
+                classification: 'complementary',
+                rationale:
+                  'The team claim and the practice claim describe the same calibration result in two settings. They do not deny each other.',
+                claims: [
+                  { knowledgeId: left, claim: 'Calibration raises accuracy in teams.' },
+                  { knowledgeId: right, claim: 'Calibration raises accuracy in practice.' },
+                ],
+                limitations: [],
+                confidence: 0.8,
+              },
+            ],
+          },
+        }),
+      ) as { relationshipProposals: Array<{ id: string; status: string }> }
+      const proposal = run.relationshipProposals[0]
+      assert.ok(proposal)
+      const reviewed = payload(
+        await client.callTool({
+          name: 'review_proposal',
+          arguments: { runId: run.id, proposalId: proposal.id, decision: 'reject' },
+        }),
+      ) as { relationshipProposals: Array<{ id: string; status: string }> }
+      assert.equal(
+        reviewed.relationshipProposals.find((item) => item.id === proposal.id)?.status,
+        'rejected',
+      )
+
+      const listed = payload(await client.callTool({ name: 'list_analyses', arguments: {} })) as {
+        runs: Array<{ id: string; status: string }>
+      }
+      assert.equal(
+        listed.runs.some((item) => item.id === run.id && item.status === 'completed'),
+        true,
+      )
+      const fetched = payload(
+        await client.callTool({
+          name: 'get_analysis',
+          arguments: { runId: proposal.id },
+        }),
+      ) as { id: string }
+      assert.equal(fetched.id, run.id)
+
+      const settings = payload(
+        await client.callTool({
+          name: 'set_analysis_automation',
+          arguments: { enabled: false },
+        }),
+      ) as { enabled: boolean }
+      assert.equal(settings.enabled, false)
     } finally {
       await client.close()
     }

@@ -25,3 +25,13 @@ A query picks the longest token for one `array-contains` read. Other tokens, top
 Google sign-in proves the user. The OAuth server then issues an access token for that uid. The token audience is the MCP URL. The issuer is `https://philipps-mind.web.app`. ChatGPT uses the authorization code flow with PKCE. The client authentication method is `none`. A refresh token uses the scope `offline_access`.
 
 The function also accepts a Firebase ID token for the same project. Anonymous tokens are rejected. Security rules let that user read and block client writes. Clients cannot read or write the OAuth request, code, or refresh documents. The function writes only under `users/{uid}` for the verified uid. The Admin SDK does not skip that check.
+
+## 6. Analysis proposals are not knowledge
+
+Added 2026-12-16.
+
+`analysis_runs` stores one pass: status, scope, existing links, proposed links, contradictions, author comparisons, and derived syntheses. The model field is `chatgpt-mcp`. ChatGPT sends the classification through `record_analysis`. Mindbase does not infer a relation from shared words. Shared words only select candidates from the existing search index. The index is not an embedding index. A Cloud Function does not call a language model and cannot read the live ChatGPT conversation. The document id is the run id. A proposal id on one of the 20 newest runs resolves to that run.
+
+A proposal stays on the run until `review_proposal` accepts it. Accept writes a relationship, or updates the metadata when that link already exists. A synthesis is written with `save_discussion` and `claimKind: derived`. Reject writes neither. Existing knowledge is not overwritten.
+
+Automation is off unless that user sets `analysis_settings/config.enabled`. The scheduled function prepares context for a small queue. It does not judge meaning. It does not scan every knowledge document after each save.

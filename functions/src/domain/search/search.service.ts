@@ -2,7 +2,7 @@ import { DomainError } from '../../shared/errors'
 import { definedFields, parseInput } from '../../shared/validation'
 import { LIMITS } from '../limits'
 import type { MindbaseRepository } from '../repository'
-import { contextInputSchema, searchInputSchema } from '../schemas'
+import { candidateInputSchema, contextInputSchema, searchInputSchema } from '../schemas'
 import type {
   Knowledge,
   KnowledgeHit,
@@ -53,6 +53,15 @@ export interface ContextResult {
   related: ContextNeighbor[]
 }
 
+export interface CandidateHit extends KnowledgeHit {
+  sharedTokens: string[]
+  score: number
+}
+
+export interface CandidatePage {
+  results: CandidateHit[]
+}
+
 /**
  * Lexical AND search over the per-user index.
  *
@@ -97,6 +106,64 @@ export class SearchService {
           ? this.repo.scanIndex({ token: selectiveToken(tokens), after, limit: pageSize })
           : this.repo.scanIndexByTopic({ topicId: topicId ?? '', after, limit: pageSize }),
     })
+  }
+
+  /**
+   * Partial-overlap candidates. `search` keeps a hit only when every query term
+   * matches, so it misses a related entry that shares only the distinctive terms.
+   * This reads the same index, scores shared terms, and still requires overlap.
+   * A shared topic alone is not a hit.
+   */
+  async findCandidates(input: unknown): Promise<CandidatePage> {
+    const parsed = parseInput(candidateInputSchema, input)
+    const exclude = parsed.knowledgeId
+    const topicIds = parsed.topicIds ?? []
+    let seedTokens: string[] = parsed.query ? tokenize(parsed.query) : []
+    if (parsed.query && seedTokens.length === 0) {
+      throw new DomainError('validation', 'The query has no searchable terms.')
+    }
+    if (parsed.knowledgeId) {
+      const knowledge = await this.repo.getKnowledge(parsed.knowledgeId)
+      if (!knowledge) throw new DomainError('not_found', 'Knowledge was not found.')
+      seedTokens = unique([
+        ...seedTokens,
+        ...tokenize(`${knowledge.title}\n${knowledge.summary}\n${knowledge.content}`),
+      ])
+      for (const topicId of knowledge.topicIds) {
+        if (!topicIds.includes(topicId)) topicIds.push(topicId)
+      }
+    }
+
+    const probes = distinctive(seedTokens).slice(0, LIMITS.candidateProbes)
+    const found = new Map<string, SearchIndexEntry>()
+    let scanned = 0
+    for (const token of probes) {
+      if (scanned >= LIMITS.maxCandidates) break
+      const page = await this.repo.scanIndex({ token, limit: LIMITS.scanPageSize })
+      scanned += page.entries.length
+      for (const entry of page.entries) {
+        if (entry.entityId !== exclude) found.set(entry.entityId, entry)
+      }
+    }
+    for (const topicId of topicIds.slice(0, LIMITS.maxTopicIds)) {
+      if (scanned >= LIMITS.maxCandidates) break
+      const page = await this.repo.scanIndexByTopic({ topicId, limit: LIMITS.scanPageSize })
+      scanned += page.entries.length
+      for (const entry of page.entries) {
+        if (entry.entityId !== exclude) found.set(entry.entityId, entry)
+      }
+    }
+
+    const ranked = [...found.values()].flatMap((entry) => {
+      const shared = seedTokens.filter(
+        (token) => token.length >= LIMITS.minSharedTokenLength && entry.tokens.includes(token),
+      )
+      if (shared.length < 2) return []
+      return [{ ...toHit(entry), sharedTokens: shared.slice(0, 8), score: shared.length }]
+    })
+    ranked.sort((left, right) => right.score - left.score || left.id.localeCompare(right.id))
+    const limit = parsed.limit ?? LIMITS.searchDefault
+    return { results: ranked.slice(0, limit) }
   }
 
   async getContext(input: unknown): Promise<ContextResult> {
@@ -283,6 +350,16 @@ function toContextTopic(topic: StoredTopic): ContextTopic {
     name: topic.name,
     aliases: topic.aliases,
   })
+}
+
+function distinctive(tokens: readonly string[]): string[] {
+  return [...tokens]
+    .filter((token) => token.length >= LIMITS.minSharedTokenLength)
+    .sort((left, right) => right.length - left.length || left.localeCompare(right))
+}
+
+function unique(tokens: readonly string[]): string[] {
+  return [...new Set(tokens)]
 }
 
 function selectiveToken(tokens: readonly string[]): string {

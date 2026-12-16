@@ -1,4 +1,10 @@
 import type {
+  AnalysisQueueItem,
+  AnalysisRun,
+  AnalysisSettings,
+} from '../lib/domain/analysis/types.js'
+import { LIMITS } from '../lib/domain/limits.js'
+import type {
   IndexScan,
   IndexScanPage,
   MindbaseRepository,
@@ -12,7 +18,6 @@ import type {
   StoredSource,
   StoredTopic,
 } from '../lib/domain/types.js'
-import { LIMITS } from '../lib/domain/limits.js'
 
 export class MemoryMindbaseRepository implements MindbaseRepository {
   private readonly knowledge = new Map<string, StoredKnowledge>()
@@ -20,6 +25,13 @@ export class MemoryMindbaseRepository implements MindbaseRepository {
   private readonly topics = new Map<string, StoredTopic>()
   private readonly relationships = new Map<string, StoredRelationship>()
   private readonly index = new Map<string, SearchIndexEntry>()
+  private readonly analysisRuns = new Map<string, AnalysisRun>()
+  private readonly analysisQueue = new Map<string, AnalysisQueueItem>()
+  private analysisSettings: AnalysisSettings = {
+    enabled: false,
+    batchSize: LIMITS.analysisBatchDefault,
+    updatedAt: '1970-01-01T00:00:00.000Z',
+  }
 
   knowledgeCount(): number {
     return this.knowledge.size
@@ -202,6 +214,52 @@ export class MemoryMindbaseRepository implements MindbaseRepository {
     return {
       entries: ranked.slice(0, pageSize),
       exhausted: ranked.length <= pageSize,
+    }
+  }
+
+  async getAnalysisRun(id: string): Promise<AnalysisRun | null> {
+    return this.analysisRuns.get(id) ?? null
+  }
+
+  async listAnalysisRuns(limit: number): Promise<AnalysisRun[]> {
+    return [...this.analysisRuns.values()]
+      .sort((left, right) => (left.createdAt < right.createdAt ? 1 : -1))
+      .slice(0, limit)
+  }
+
+  async saveAnalysisRun(run: AnalysisRun): Promise<void> {
+    this.analysisRuns.set(run.id, run)
+  }
+
+  async getAnalysisSettings(): Promise<AnalysisSettings> {
+    return this.analysisSettings
+  }
+
+  async saveAnalysisSettings(settings: AnalysisSettings): Promise<void> {
+    this.analysisSettings = settings
+  }
+
+  async enqueueAnalysis(items: readonly AnalysisQueueItem[]): Promise<void> {
+    for (const item of items) {
+      if (!this.analysisQueue.has(item.knowledgeId)) this.analysisQueue.set(item.knowledgeId, item)
+    }
+  }
+
+  async listAnalysisQueue(limit: number): Promise<AnalysisQueueItem[]> {
+    return [...this.analysisQueue.values()]
+      .sort((left, right) => (left.enqueuedAt < right.enqueuedAt ? -1 : 1))
+      .slice(0, limit)
+  }
+
+  async removeAnalysisQueue(knowledgeIds: readonly string[]): Promise<void> {
+    for (const id of knowledgeIds) this.analysisQueue.delete(id)
+  }
+
+  async retryAnalysisQueue(knowledgeIds: readonly string[]): Promise<void> {
+    for (const id of knowledgeIds) {
+      const item = this.analysisQueue.get(id)
+      if (!item) continue
+      this.analysisQueue.set(id, { ...item, attempts: item.attempts + 1 })
     }
   }
 
