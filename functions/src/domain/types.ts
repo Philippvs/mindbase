@@ -1,8 +1,9 @@
-import type { KNOWLEDGE_TYPES, RELATIONSHIP_TYPES, SOURCE_TYPES } from './limits'
+import type { CLAIM_KINDS, KNOWLEDGE_TYPES, RELATIONSHIP_TYPES, SOURCE_TYPES } from './limits'
 
 export type KnowledgeType = (typeof KNOWLEDGE_TYPES)[number]
 export type SourceType = (typeof SOURCE_TYPES)[number]
 export type RelationshipType = (typeof RELATIONSHIP_TYPES)[number]
+export type ClaimKind = (typeof CLAIM_KINDS)[number]
 export type RecordStatus = 'created' | 'reused' | 'conflict'
 
 export interface Provenance {
@@ -11,6 +12,7 @@ export interface Provenance {
   page?: string
   chapter?: string
   location?: string
+  claimKind?: ClaimKind
 }
 
 export interface Source {
@@ -24,6 +26,8 @@ export interface Source {
   accessedAt?: string
   description?: string
   metadata?: Record<string, string | number | boolean | null>
+  /** Set on a discussion or a note. Ids of original sources, not other discussions. */
+  originalSourceIds?: string[]
   createdAt: string
   updatedAt: string
 }
@@ -54,12 +58,14 @@ export interface Topic {
   id: string
   name: string
   description?: string
+  aliases?: string[]
   createdAt: string
   updatedAt: string
 }
 
 export interface StoredTopic extends Topic {
   dedupeKey: string
+  aliasKeys?: string[]
 }
 
 export interface Relationship {

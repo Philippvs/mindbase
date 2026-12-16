@@ -5,8 +5,9 @@ import { contentHash, knowledgeDedupeKey, sourceDedupeKey } from '../identity'
 import type { MindbaseRepository } from '../repository'
 import { saveDiscussionSchema } from '../schemas'
 import { indexEntryFor } from '../search/indexEntry'
+import { requireOriginalSources } from '../sources/requireSources'
 import { requireTopics } from '../topics/requireTopics'
-import type { Provenance, RecordStatus, StoredKnowledge, StoredSource } from '../types'
+import type { ClaimKind, Provenance, RecordStatus, StoredKnowledge, StoredSource } from '../types'
 
 export interface SaveDiscussionResult {
   source: { id: string; title: string; status: 'created' | 'reused' }
@@ -34,11 +35,14 @@ export async function saveDiscussion(
   }
 
   const topicIds = [...new Set(parsed.knowledge.flatMap((item) => item.topicIds ?? []))]
+  const originalSourceIds = parsed.source.originalSourceIds ?? []
 
   return repo.transact(async (tx) => {
-    await requireTopics(tx, topicIds)
+    const topics = await requireTopics(tx, topicIds)
     const sourceKey = sourceDedupeKey(parsed.source)
     const existingSource = await tx.findSourceByDedupeKey(sourceKey)
+    await requireOriginalSources(tx, originalSourceIds, existingSource?.id)
+    const topicsById = new Map(topics.map((topic) => [topic.id, topic]))
     const existingKnowledge = []
     for (const item of parsed.knowledge) {
       existingKnowledge.push(
@@ -47,8 +51,8 @@ export async function saveDiscussion(
     }
 
     const timestamp = now().toISOString()
-    const source = existingSource ?? newSource(parsed.source, sourceKey, timestamp)
-    if (!existingSource) tx.stageSource(source)
+    const source = resolveSource(existingSource, parsed.source, sourceKey, timestamp)
+    if (source !== existingSource) tx.stageSource(source)
 
     const knowledge: SaveDiscussionResult['knowledge'] = []
     for (let index = 0; index < parsed.knowledge.length; index += 1) {
@@ -66,8 +70,12 @@ export async function saveDiscussion(
 
       const dedupeKey = knowledgeDedupeKey(item.type, item.title)
       const created = newKnowledge(item, source.id, dedupeKey, timestamp)
+      const itemTopics = (item.topicIds ?? []).flatMap((id) => {
+        const topic = topicsById.get(id)
+        return topic ? [topic] : []
+      })
       tx.stageKnowledge(created)
-      tx.stageIndex(indexEntryFor(created))
+      tx.stageIndex(indexEntryFor(created, itemTopics))
       knowledge.push({ id: created.id, title: created.title, status: 'created' })
     }
 
@@ -82,8 +90,24 @@ export async function saveDiscussion(
   })
 }
 
+function resolveSource(
+  existing: StoredSource | null,
+  input: { title: string; description?: string; originalSourceIds?: string[] },
+  dedupeKey: string,
+  timestamp: string,
+): StoredSource {
+  if (!existing) return newSource(input, dedupeKey, timestamp)
+  if (!input.originalSourceIds) return existing
+  if (sameIds(existing.originalSourceIds ?? [], input.originalSourceIds)) return existing
+  return {
+    ...existing,
+    originalSourceIds: input.originalSourceIds,
+    updatedAt: timestamp,
+  }
+}
+
 function newSource(
-  input: { title: string; description?: string },
+  input: { title: string; description?: string; originalSourceIds?: string[] },
   dedupeKey: string,
   timestamp: string,
 ): StoredSource {
@@ -96,7 +120,12 @@ function newSource(
     updatedAt: timestamp,
   }
   if (input.description !== undefined) source.description = input.description
+  if (input.originalSourceIds !== undefined) source.originalSourceIds = input.originalSourceIds
   return source
+}
+
+function sameIds(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((id, index) => id === right[index])
 }
 
 function newKnowledge(
@@ -112,6 +141,7 @@ function newKnowledge(
       page?: string
       chapter?: string
       location?: string
+      claimKind?: ClaimKind
     }
   },
   sourceId: string,
@@ -124,6 +154,7 @@ function newKnowledge(
     page: item.provenance?.page,
     chapter: item.provenance?.chapter,
     location: item.provenance?.location,
+    claimKind: item.provenance?.claimKind,
   })
 
   return {

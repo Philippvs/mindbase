@@ -42,6 +42,11 @@ service cloud.firestore {
         allow read: if isOwner(userId);
         allow write: if false;
       }
+
+      match /migration_runs/{runId} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
     }
 
     match /oauth_requests/{requestId} {

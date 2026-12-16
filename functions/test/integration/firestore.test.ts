@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 
+import { Timestamp } from 'firebase-admin/firestore'
+
 import { createServices } from '../../lib/domain/services.js'
 import { FirestoreMindbaseRepository } from '../../lib/firestore/repository.js'
 import { DomainError } from '../../lib/shared/errors.js'
@@ -171,4 +173,113 @@ test('a relationship links two entries and another user cannot read them', async
     .doc(fromId)
     .get()
   assert.equal(foreign.exists, false)
+})
+
+test('firestore reads a legacy document and round-trips topics, sources, and claimKind', async () => {
+  const { uid, api, db } = userServices()
+  const when = Timestamp.fromDate(new Date('2026-01-01T00:00:00.000Z'))
+  await db
+    .collection('users')
+    .doc(uid)
+    .collection('sources')
+    .doc('legacy-source')
+    .set({
+      id: 'legacy-source',
+      type: 'discussion',
+      title: 'Legacy discussion',
+      dedupeKey: 'a'.repeat(64),
+      createdAt: when,
+      updatedAt: when,
+    })
+  await db
+    .collection('users')
+    .doc(uid)
+    .collection('knowledge')
+    .doc('legacy-knowledge')
+    .set({
+      id: 'legacy-knowledge',
+      type: 'finding',
+      title: 'Legacy finding',
+      content: 'Legacy content stays readable.',
+      summary: 'Legacy summary.',
+      sourceIds: ['legacy-source'],
+      topicIds: [],
+      provenance: { origin: 'discussion' },
+      dedupeKey: 'b'.repeat(64),
+      contentHash: 'c'.repeat(64),
+      createdAt: when,
+      updatedAt: when,
+    })
+  await db
+    .collection('users')
+    .doc(uid)
+    .collection('search_index')
+    .doc('legacy-knowledge')
+    .set({
+      id: 'legacy-knowledge',
+      entityType: 'knowledge',
+      entityId: 'legacy-knowledge',
+      title: 'Legacy finding',
+      summary: 'Legacy summary.',
+      tokens: ['legacy', 'finding'],
+      knowledgeType: 'finding',
+      topicIds: [],
+      sourceIds: ['legacy-source'],
+      updatedAt: when,
+    })
+
+  const repo = new FirestoreMindbaseRepository(db, uid)
+  const legacy = await repo.getKnowledge('legacy-knowledge')
+  assert.equal(legacy?.provenance.claimKind, undefined)
+  const legacySource = await repo.getSources(['legacy-source'])
+  assert.equal(legacySource[0]?.originalSourceIds, undefined)
+
+  const topic = await api.topics.create({
+    name: 'Forecasting',
+    aliases: ['Prognosen'],
+    description: 'Forecasts and uncertainty.',
+  })
+  const book = await api.sources.create({
+    type: 'book',
+    title: 'Superforecasting',
+    authors: ['Philip Tetlock', 'Dan Gardner'],
+  })
+  const saved = await api.saveDiscussion({
+    source: {
+      type: 'discussion',
+      title: 'Tetlock notes',
+      originalSourceIds: [book.source.id],
+    },
+    knowledge: [
+      {
+        type: 'principle',
+        title: 'Questions are not forecasts',
+        content: 'A causal question still needs a probability.',
+        summary: 'A question is not a forecast.',
+        topicIds: [topic.topic.id],
+        provenance: { claimKind: 'derived' },
+      },
+    ],
+  })
+  const id = saved.knowledge[0]?.id
+  assert.ok(id)
+
+  const byAlias = await api.search.search({ query: 'Prognosen' })
+  assert.equal(byAlias.results[0]?.id, id)
+  const byTopic = await api.search.search({ topicIds: [topic.topic.id] })
+  assert.equal(byTopic.results[0]?.id, id)
+
+  const detail = await api.knowledge.get({ knowledgeId: id })
+  assert.equal(detail.knowledge.provenance.claimKind, 'derived')
+  assert.equal(detail.topics[0]?.aliases?.[0], 'Prognosen')
+  assert.ok(detail.sources.some((source) => source.originalSourceIds?.[0] === book.source.id))
+
+  const storedTopic = await db
+    .collection('users')
+    .doc(uid)
+    .collection('topics')
+    .doc(topic.topic.id)
+    .get()
+  assert.equal(storedTopic.get('dedupeKey')?.length, 64)
+  assert.ok((storedTopic.get('aliasKeys') as string[]).length > 0)
 })

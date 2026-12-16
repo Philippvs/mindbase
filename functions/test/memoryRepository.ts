@@ -3,6 +3,7 @@ import type {
   IndexScanPage,
   MindbaseRepository,
   MindbaseTransaction,
+  TopicIndexScan,
 } from '../lib/domain/repository.js'
 import type {
   SearchIndexEntry,
@@ -28,6 +29,34 @@ export class MemoryMindbaseRepository implements MindbaseRepository {
     return this.sources.size
   }
 
+  seed(data: {
+    knowledge?: StoredKnowledge[]
+    sources?: StoredSource[]
+    topics?: StoredTopic[]
+    relationships?: StoredRelationship[]
+    index?: SearchIndexEntry[]
+  }): void {
+    for (const item of data.knowledge ?? []) this.knowledge.set(item.id, item)
+    for (const item of data.sources ?? []) this.sources.set(item.id, item)
+    for (const item of data.topics ?? []) this.topics.set(item.id, item)
+    for (const item of data.relationships ?? []) this.relationships.set(item.id, item)
+    for (const item of data.index ?? []) this.index.set(item.id, item)
+  }
+
+  dump(): {
+    knowledge: StoredKnowledge[]
+    sources: StoredSource[]
+    topics: StoredTopic[]
+    relationships: StoredRelationship[]
+  } {
+    return {
+      knowledge: [...this.knowledge.values()],
+      sources: [...this.sources.values()],
+      topics: [...this.topics.values()],
+      relationships: [...this.relationships.values()],
+    }
+  }
+
   async transact<T>(fn: (tx: MindbaseTransaction) => Promise<T>): Promise<T> {
     const staged = {
       knowledge: new Map<string, StoredKnowledge>(),
@@ -49,6 +78,17 @@ export class MemoryMindbaseRepository implements MindbaseRepository {
         guard()
         return [...this.knowledge.values()].find((item) => item.dedupeKey === dedupeKey) ?? null
       },
+      getSource: async (id) => {
+        guard()
+        return this.sources.get(id) ?? null
+      },
+      getSources: async (ids) => {
+        guard()
+        return ids.flatMap((id) => {
+          const source = this.sources.get(id)
+          return source ? [source] : []
+        })
+      },
       findSourceByDedupeKey: async (dedupeKey) => {
         guard()
         return [...this.sources.values()].find((item) => item.dedupeKey === dedupeKey) ?? null
@@ -56,6 +96,12 @@ export class MemoryMindbaseRepository implements MindbaseRepository {
       findTopicByDedupeKey: async (dedupeKey) => {
         guard()
         return [...this.topics.values()].find((item) => item.dedupeKey === dedupeKey) ?? null
+      },
+      findTopicsByAliasKey: async (aliasKey) => {
+        guard()
+        return [...this.topics.values()]
+          .filter((item) => item.aliasKeys?.includes(aliasKey))
+          .slice(0, 2)
       },
       getTopics: async (ids) => {
         guard()
@@ -124,6 +170,22 @@ export class MemoryMindbaseRepository implements MindbaseRepository {
     })
   }
 
+  async listKnowledge(): Promise<StoredKnowledge[]> {
+    return [...this.knowledge.values()]
+  }
+
+  async listSources(): Promise<StoredSource[]> {
+    return [...this.sources.values()]
+  }
+
+  async listTopics(): Promise<StoredTopic[]> {
+    return [...this.topics.values()]
+  }
+
+  async listRelationships(): Promise<StoredRelationship[]> {
+    return [...this.relationships.values()]
+  }
+
   async listRelationshipsTouching(knowledgeIds: readonly string[]): Promise<StoredRelationship[]> {
     const ids = new Set(knowledgeIds)
     return [...this.relationships.values()]
@@ -135,6 +197,18 @@ export class MemoryMindbaseRepository implements MindbaseRepository {
     const pageSize = Math.min(Math.max(scan.limit, 1), LIMITS.scanPageSize)
     const ranked = [...this.index.values()]
       .filter((entry) => entry.entityType === 'knowledge' && entry.tokens.includes(scan.token))
+      .filter((entry) => (scan.after ? isAfterCursor(entry, scan.after) : true))
+      .sort(byRecent)
+    return {
+      entries: ranked.slice(0, pageSize),
+      exhausted: ranked.length <= pageSize,
+    }
+  }
+
+  async scanIndexByTopic(scan: TopicIndexScan): Promise<IndexScanPage> {
+    const pageSize = Math.min(Math.max(scan.limit, 1), LIMITS.scanPageSize)
+    const ranked = [...this.index.values()]
+      .filter((entry) => entry.entityType === 'knowledge' && entry.topicIds.includes(scan.topicId))
       .filter((entry) => (scan.after ? isAfterCursor(entry, scan.after) : true))
       .sort(byRecent)
     return {

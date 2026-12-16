@@ -5,6 +5,7 @@ import { contentHash, knowledgeDedupeKey } from '../identity'
 import type { MindbaseRepository } from '../repository'
 import { knowledgeIdSchema, updateKnowledgeSchema } from '../schemas'
 import { indexEntryFor } from '../search/indexEntry'
+import { requireSources } from '../sources/requireSources'
 import { requireTopics } from '../topics/requireTopics'
 import { toSource } from '../sources/source.service'
 import { toTopic } from '../topics/topic.service'
@@ -28,15 +29,21 @@ export class KnowledgeService {
     const knowledge = await this.repo.getKnowledge(parsed.knowledgeId)
     if (!knowledge) throw new DomainError('not_found', 'Knowledge was not found.')
 
-    const [sources, topics, relationships] = await Promise.all([
+    const [linked, topics, relationships] = await Promise.all([
       this.repo.getSources(knowledge.sourceIds),
       this.repo.getTopics(knowledge.topicIds),
       this.repo.listRelationshipsTouching([knowledge.id]),
     ])
+    const linkedIds = new Set(knowledge.sourceIds)
+    const extraIds = [
+      ...new Set(linked.flatMap((source) => source.originalSourceIds ?? [])),
+    ].filter((id) => !linkedIds.has(id))
+    const extras =
+      extraIds.length > 0 ? await this.repo.getSources(extraIds.slice(0, LIMITS.maxSourceIds)) : []
 
     return {
       knowledge: toKnowledge(knowledge),
-      sources: sources.map(toSource),
+      sources: [...linked, ...extras].map(toSource),
       topics: topics.map(toTopic),
       relationships: relationships.slice(0, LIMITS.maxRelationshipsReturned),
     }
@@ -49,7 +56,14 @@ export class KnowledgeService {
       if (!current) throw new DomainError('not_found', 'Knowledge was not found.')
 
       const topicIds = parsed.topicIds ?? current.topicIds
-      if (parsed.topicIds) await requireTopics(tx, topicIds)
+      const sourceIds = parsed.sourceIds ?? current.sourceIds
+      const topics = parsed.topicIds
+        ? await requireTopics(tx, topicIds)
+        : await tx.getTopics(topicIds)
+      if (parsed.sourceIds) await requireSources(tx, sourceIds)
+      const provenance = parsed.provenance
+        ? definedFields({ ...current.provenance, ...definedFields(parsed.provenance) })
+        : current.provenance
 
       const next: StoredKnowledge = {
         ...current,
@@ -57,6 +71,8 @@ export class KnowledgeService {
         content: parsed.content ?? current.content,
         summary: parsed.summary ?? current.summary,
         topicIds,
+        sourceIds,
+        provenance,
         updatedAt: this.now().toISOString(),
         dedupeKey: current.dedupeKey,
         contentHash: current.contentHash,
@@ -72,7 +88,7 @@ export class KnowledgeService {
       }
 
       tx.stageKnowledge(next)
-      tx.stageIndex(indexEntryFor(next))
+      tx.stageIndex(indexEntryFor(next, topics))
       return toKnowledge(next)
     })
   }

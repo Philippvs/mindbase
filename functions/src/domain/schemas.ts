@@ -1,6 +1,13 @@
 import * as v from 'valibot'
 
-import { ID_PATTERN, KNOWLEDGE_TYPES, LIMITS, RELATIONSHIP_TYPES, SOURCE_TYPES } from './limits'
+import {
+  CLAIM_KINDS,
+  ID_PATTERN,
+  KNOWLEDGE_TYPES,
+  LIMITS,
+  RELATIONSHIP_TYPES,
+  SOURCE_TYPES,
+} from './limits'
 
 const text = (max: number) => v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(max))
 
@@ -25,6 +32,7 @@ const idList = (max: number, min = 0) =>
 export const knowledgeTypeSchema = v.picklist(KNOWLEDGE_TYPES)
 export const sourceTypeSchema = v.picklist(SOURCE_TYPES)
 export const relationshipTypeSchema = v.picklist(RELATIONSHIP_TYPES)
+export const claimKindSchema = v.picklist(CLAIM_KINDS)
 
 const metadataValueSchema = v.union([
   v.pipe(v.string(), v.maxLength(LIMITS.metadataValueMax)),
@@ -67,6 +75,7 @@ const provenanceSchema = v.object({
   page: optionalText(LIMITS.provenanceMax),
   chapter: optionalText(LIMITS.provenanceMax),
   location: optionalText(LIMITS.provenanceMax),
+  claimKind: v.optional(claimKindSchema),
 })
 
 const provenanceInputSchema = v.optional(
@@ -76,7 +85,29 @@ const provenanceInputSchema = v.optional(
     page: optionalText(LIMITS.provenanceMax),
     chapter: optionalText(LIMITS.provenanceMax),
     location: optionalText(LIMITS.provenanceMax),
+    claimKind: v.optional(claimKindSchema),
   }),
+)
+
+const provenancePatchSchema = v.pipe(
+  v.object({
+    origin: optionalText(LIMITS.provenanceMax),
+    sourceReference: optionalText(LIMITS.provenanceMax),
+    page: optionalText(LIMITS.provenanceMax),
+    chapter: optionalText(LIMITS.provenanceMax),
+    location: optionalText(LIMITS.provenanceMax),
+    claimKind: v.optional(claimKindSchema),
+  }),
+  v.check(
+    (value) =>
+      value.origin !== undefined ||
+      value.sourceReference !== undefined ||
+      value.page !== undefined ||
+      value.chapter !== undefined ||
+      value.location !== undefined ||
+      value.claimKind !== undefined,
+    'Provide a provenance field.',
+  ),
 )
 
 export const sourceInputSchema = v.object({
@@ -89,11 +120,17 @@ export const sourceInputSchema = v.object({
   accessedAt: v.optional(dateSchema),
   description: optionalText(LIMITS.descriptionMax),
   metadata: metadataSchema,
+  originalSourceIds: v.optional(idList(LIMITS.maxSourceIds)),
 })
+
+const aliasListSchema = v.optional(
+  v.pipe(v.array(text(LIMITS.titleMax)), v.maxLength(LIMITS.maxAliases)),
+)
 
 export const topicInputSchema = v.object({
   name: text(LIMITS.titleMax),
   description: optionalText(LIMITS.descriptionMax),
+  aliases: aliasListSchema,
 })
 
 export const knowledgeDraftSchema = v.object({
@@ -110,6 +147,7 @@ export const saveDiscussionSchema = v.object({
     type: v.literal('discussion'),
     title: text(LIMITS.titleMax),
     description: optionalText(LIMITS.descriptionMax),
+    originalSourceIds: v.optional(idList(LIMITS.maxSourceIds)),
   }),
   knowledge: v.pipe(
     v.array(knowledgeDraftSchema),
@@ -125,16 +163,25 @@ export const updateKnowledgeSchema = v.pipe(
     content: v.optional(text(LIMITS.contentMax)),
     summary: v.optional(text(LIMITS.summaryMax)),
     topicIds: v.optional(idList(LIMITS.maxTopicIds)),
+    sourceIds: v.optional(idList(LIMITS.maxSourceIds, 1)),
+    provenance: v.optional(provenancePatchSchema),
   }),
   v.check(
     (value) =>
       value.title !== undefined ||
       value.content !== undefined ||
       value.summary !== undefined ||
-      value.topicIds !== undefined,
+      value.topicIds !== undefined ||
+      value.sourceIds !== undefined ||
+      value.provenance !== undefined,
     'Provide at least one field to update.',
   ),
 )
+
+export const setOriginalSourcesSchema = v.object({
+  sourceId: idSchema,
+  originalSourceIds: idList(LIMITS.maxSourceIds),
+})
 
 export const createRelationshipSchema = v.pipe(
   v.object({
@@ -153,21 +200,33 @@ const limitSchema = v.optional(
   v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(LIMITS.searchMax)),
 )
 
-export const searchInputSchema = v.object({
-  query: text(LIMITS.queryMax),
-  topicIds: v.optional(idList(LIMITS.maxTopicIds)),
-  types: v.optional(
-    v.pipe(v.array(knowledgeTypeSchema), v.minLength(1), v.maxLength(KNOWLEDGE_TYPES.length)),
+export const searchInputSchema = v.pipe(
+  v.object({
+    query: v.optional(text(LIMITS.queryMax)),
+    topicIds: v.optional(idList(LIMITS.maxTopicIds)),
+    types: v.optional(
+      v.pipe(v.array(knowledgeTypeSchema), v.minLength(1), v.maxLength(KNOWLEDGE_TYPES.length)),
+    ),
+    limit: limitSchema,
+    cursor: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(LIMITS.cursorMax))),
+  }),
+  v.check(
+    (value) => value.query !== undefined || (value.topicIds?.length ?? 0) > 0,
+    'Provide a query or a topic.',
   ),
-  limit: limitSchema,
-  cursor: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(LIMITS.cursorMax))),
-})
+)
 
-export const contextInputSchema = v.object({
-  query: text(LIMITS.queryMax),
-  topicIds: v.optional(idList(LIMITS.maxTopicIds)),
-  limit: limitSchema,
-})
+export const contextInputSchema = v.pipe(
+  v.object({
+    query: v.optional(text(LIMITS.queryMax)),
+    topicIds: v.optional(idList(LIMITS.maxTopicIds)),
+    limit: limitSchema,
+  }),
+  v.check(
+    (value) => value.query !== undefined || (value.topicIds?.length ?? 0) > 0,
+    'Provide a query or a topic.',
+  ),
+)
 
 export const knowledgeIdSchema = v.object({
   knowledgeId: idSchema,
@@ -200,6 +259,10 @@ export const storedTopicSchema = v.object({
   id: idSchema,
   name: text(LIMITS.titleMax),
   description: optionalText(LIMITS.descriptionMax),
+  aliases: aliasListSchema,
+  aliasKeys: v.optional(
+    v.pipe(v.array(v.pipe(v.string(), v.length(64))), v.maxLength(LIMITS.maxAliases)),
+  ),
   dedupeKey: v.pipe(v.string(), v.minLength(64), v.maxLength(64)),
   createdAt: v.pipe(v.string(), v.minLength(20), v.maxLength(40)),
   updatedAt: v.pipe(v.string(), v.minLength(20), v.maxLength(40)),

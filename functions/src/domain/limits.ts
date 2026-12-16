@@ -11,6 +11,7 @@ export const LIMITS = {
   maxSourceIds: 10,
   maxTopicIds: 10,
   maxAuthors: 10,
+  maxAliases: 20,
   maxMetadataEntries: 20,
   titleMax: 200,
   summaryMax: 500,
@@ -57,4 +58,17 @@ export const RELATIONSHIP_TYPES = [
   'applies_to',
   'related_to',
   'derived_from',
+] as const
+
+/** How a statement sits against its source. This is not the knowledge type. */
+export const CLAIM_KINDS = ['direct', 'interpretation', 'derived', 'unverified'] as const
+
+/** A source that can be the original work behind a discussion or a note. */
+export const ORIGINAL_SOURCE_TYPES = [
+  'book',
+  'article',
+  'study',
+  'podcast',
+  'project',
+  'other',
 ] as const

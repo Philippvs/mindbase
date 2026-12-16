@@ -123,14 +123,16 @@ Authorization server metadata is at `https://philipps-mind.web.app/.well-known/o
 
 ### Tools
 
-| Tool                  | Result                                                                                    |
-| --------------------- | ----------------------------------------------------------------------------------------- |
-| `search_knowledge`    | Compact hits. Default 5. Maximum 20. Pass `cursor` to continue.                           |
-| `get_knowledge`       | Full text, sources, topics, and relationships for one id.                                 |
-| `get_context`         | Short context for a question. No full text. No database export.                           |
-| `save_discussion`     | One discussion source and 1 to 10 findings. The result says created, reused, or conflict. |
-| `update_knowledge`    | Changes the fields you send. Refreshes `updatedAt` and the search index.                  |
-| `create_relationship` | Links two existing entries. The same link is reused. A self-link is rejected.             |
+| Tool                  | Result                                                                                               |
+| --------------------- | ---------------------------------------------------------------------------------------------------- |
+| `search_knowledge`    | Compact hits. Default 5. Maximum 20. Pass `cursor` to continue. A topic id can replace the query.    |
+| `get_knowledge`       | Full text, sources, topics, and relationships for one id.                                            |
+| `get_context`         | Short context: provenance, topics, sources, and links. No full text. No database export.             |
+| `save_discussion`     | One discussion source and 1 to 10 findings. The result says created, reused, or conflict.            |
+| `update_knowledge`    | Changes the fields you send, including sources, topics, and `claimKind`. Refreshes the search index. |
+| `create_relationship` | Links two existing entries. The same link is reused. A self-link is rejected.                        |
+| `upsert_source`       | Creates or reuses a source. A discussion can link original sources.                                  |
+| `upsert_topic`        | Creates or reuses a topic by name or alias.                                                          |
 
 A reused record is unchanged. A conflict has the same type and title but different content. The function does not overwrite it and does not create a second document.
 
@@ -138,13 +140,14 @@ A reused record is unchanged. A conflict has the same type and title but differe
 
 All knowledge data is under `users/{uid}`.
 
-| Collection      | Contents                                                                             |
-| --------------- | ------------------------------------------------------------------------------------ |
-| `sources`       | A book, article, study, podcast, discussion, note, project, or other origin.         |
-| `knowledge`     | One finding, principle, hypothesis, interpretation, question, or observation.        |
-| `topics`        | A named area. `save_discussion` does not create topics.                              |
-| `relationships` | An explicit link between two knowledge entries.                                      |
-| `search_index`  | Derived tokens for lexical search. The knowledge document stays the source of truth. |
+| Collection       | Contents                                                                                                                 |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `sources`        | A book, article, study, podcast, discussion, note, project, or other origin. A discussion can point at original sources. |
+| `knowledge`      | One finding, principle, hypothesis, interpretation, question, or observation. Optional `provenance.claimKind`.           |
+| `topics`         | A named area, with optional aliases. `save_discussion` does not create topics.                                           |
+| `relationships`  | An explicit link between two knowledge entries.                                                                          |
+| `search_index`   | Derived tokens for lexical search, including topic names and aliases. The knowledge document stays the source of truth.  |
+| `migration_runs` | A record of an operator backfill. The owner can read it. Client writes are denied.                                       |
 
 The owner can read these documents. Client writes are denied, so the index cannot drift from the entry. The function writes with the Admin SDK only after the token maps to that uid. Another uid is a different path, so a cross-user read is not found.
 

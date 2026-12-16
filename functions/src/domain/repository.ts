@@ -12,6 +12,12 @@ export interface IndexScan {
   limit: number
 }
 
+export interface TopicIndexScan {
+  topicId: string
+  after?: { updatedAt: string; id: string }
+  limit: number
+}
+
 export interface IndexScanPage {
   entries: SearchIndexEntry[]
   exhausted: boolean
@@ -24,8 +30,11 @@ export interface IndexScanPage {
 export interface MindbaseTransaction {
   getKnowledge(id: string): Promise<StoredKnowledge | null>
   findKnowledgeByDedupeKey(dedupeKey: string): Promise<StoredKnowledge | null>
+  getSource(id: string): Promise<StoredSource | null>
+  getSources(ids: readonly string[]): Promise<StoredSource[]>
   findSourceByDedupeKey(dedupeKey: string): Promise<StoredSource | null>
   findTopicByDedupeKey(dedupeKey: string): Promise<StoredTopic | null>
+  findTopicsByAliasKey(aliasKey: string): Promise<StoredTopic[]>
   getTopics(ids: readonly string[]): Promise<StoredTopic[]>
   getRelationship(id: string): Promise<StoredRelationship | null>
   stageSource(source: StoredSource): void
@@ -42,5 +51,10 @@ export interface MindbaseRepository {
   getSources(ids: readonly string[]): Promise<StoredSource[]>
   getTopics(ids: readonly string[]): Promise<StoredTopic[]>
   listRelationshipsTouching(knowledgeIds: readonly string[]): Promise<StoredRelationship[]>
+  listKnowledge(): Promise<StoredKnowledge[]>
+  listSources(): Promise<StoredSource[]>
+  listTopics(): Promise<StoredTopic[]>
+  listRelationships(): Promise<StoredRelationship[]>
   scanIndex(scan: IndexScan): Promise<IndexScanPage>
+  scanIndexByTopic(scan: TopicIndexScan): Promise<IndexScanPage>
 }

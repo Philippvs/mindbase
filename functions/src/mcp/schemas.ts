@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import {
+  CLAIM_KINDS,
   ID_PATTERN,
   KNOWLEDGE_TYPES,
   LIMITS,
@@ -18,6 +19,7 @@ const idSchema = z
 const knowledgeTypeSchema = z.enum(KNOWLEDGE_TYPES)
 const sourceTypeSchema = z.enum(SOURCE_TYPES)
 const relationshipTypeSchema = z.enum(RELATIONSHIP_TYPES)
+const claimKindSchema = z.enum(CLAIM_KINDS)
 
 const provenanceSchema = z.object({
   origin: z.string(),
@@ -25,6 +27,7 @@ const provenanceSchema = z.object({
   page: z.string().optional(),
   chapter: z.string().optional(),
   location: z.string().optional(),
+  claimKind: claimKindSchema.optional(),
 })
 
 const provenanceInputSchema = z
@@ -34,8 +37,29 @@ const provenanceInputSchema = z
     page: z.string().trim().min(1).max(LIMITS.provenanceMax).optional(),
     chapter: z.string().trim().min(1).max(LIMITS.provenanceMax).optional(),
     location: z.string().trim().min(1).max(LIMITS.provenanceMax).optional(),
+    claimKind: claimKindSchema.optional(),
   })
   .optional()
+
+const provenancePatchSchema = z
+  .object({
+    origin: z.string().trim().min(1).max(LIMITS.provenanceMax).optional(),
+    sourceReference: z.string().trim().min(1).max(LIMITS.provenanceMax).optional(),
+    page: z.string().trim().min(1).max(LIMITS.provenanceMax).optional(),
+    chapter: z.string().trim().min(1).max(LIMITS.provenanceMax).optional(),
+    location: z.string().trim().min(1).max(LIMITS.provenanceMax).optional(),
+    claimKind: claimKindSchema.optional(),
+  })
+  .refine(
+    (value) =>
+      value.origin !== undefined ||
+      value.sourceReference !== undefined ||
+      value.page !== undefined ||
+      value.chapter !== undefined ||
+      value.location !== undefined ||
+      value.claimKind !== undefined,
+    { message: 'Provide a provenance field.' },
+  )
 
 const knowledgeDraftSchema = z.object({
   type: knowledgeTypeSchema,
@@ -46,43 +70,81 @@ const knowledgeDraftSchema = z.object({
   topicIds: z.array(idSchema).max(LIMITS.maxTopicIds).optional(),
 })
 
-export const searchInput = z.object({
-  query: z.string().trim().min(1).max(LIMITS.queryMax).describe('All terms must match.'),
-  topicIds: z.array(idSchema).max(LIMITS.maxTopicIds).optional(),
-  types: z.array(knowledgeTypeSchema).min(1).max(KNOWLEDGE_TYPES.length).optional(),
-  limit: z
-    .number()
-    .int()
-    .min(1)
-    .max(LIMITS.searchMax)
-    .optional()
-    .describe('Default 5. Maximum 20.'),
-  cursor: z.string().min(1).max(LIMITS.cursorMax).optional(),
-})
+export const searchInput = z
+  .object({
+    query: z
+      .string()
+      .trim()
+      .min(1)
+      .max(LIMITS.queryMax)
+      .optional()
+      .describe('All terms must match. Omit this only when topicIds is set.'),
+    topicIds: z.array(idSchema).max(LIMITS.maxTopicIds).optional(),
+    types: z.array(knowledgeTypeSchema).min(1).max(KNOWLEDGE_TYPES.length).optional(),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(LIMITS.searchMax)
+      .optional()
+      .describe('Default 5. Maximum 20.'),
+    cursor: z.string().min(1).max(LIMITS.cursorMax).optional(),
+  })
+  .refine((value) => value.query !== undefined || (value.topicIds?.length ?? 0) > 0, {
+    message: 'Provide a query or a topic.',
+  })
 
 export const knowledgeIdInput = z.object({
   knowledgeId: idSchema,
 })
 
-export const contextInput = z.object({
-  query: z.string().trim().min(1).max(LIMITS.queryMax),
-  topicIds: z.array(idSchema).max(LIMITS.maxTopicIds).optional(),
-  limit: z
-    .number()
-    .int()
-    .min(1)
-    .max(LIMITS.searchMax)
-    .optional()
-    .describe('Default 5. Maximum 20.'),
-})
+export const contextInput = z
+  .object({
+    query: z.string().trim().min(1).max(LIMITS.queryMax).optional(),
+    topicIds: z.array(idSchema).max(LIMITS.maxTopicIds).optional(),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(LIMITS.searchMax)
+      .optional()
+      .describe('Default 5. Maximum 20.'),
+  })
+  .refine((value) => value.query !== undefined || (value.topicIds?.length ?? 0) > 0, {
+    message: 'Provide a query or a topic.',
+  })
 
 export const saveDiscussionInput = z.object({
   source: z.object({
     type: z.literal('discussion'),
     title: z.string().trim().min(1).max(LIMITS.titleMax),
     description: z.string().trim().min(1).max(LIMITS.descriptionMax).optional(),
+    originalSourceIds: z.array(idSchema).max(LIMITS.maxSourceIds).optional(),
   }),
   knowledge: z.array(knowledgeDraftSchema).min(1).max(LIMITS.maxKnowledgePerSave),
+})
+
+const metadataInput = z
+  .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
+  .optional()
+
+export const upsertSourceInput = z.object({
+  type: sourceTypeSchema,
+  title: z.string().trim().min(1).max(LIMITS.titleMax),
+  authors: z.array(z.string().trim().min(1).max(120)).min(1).max(LIMITS.maxAuthors).optional(),
+  url: z.string().trim().url().max(LIMITS.urlMax).optional(),
+  publisher: z.string().trim().min(1).max(200).optional(),
+  publishedAt: z.string().trim().min(1).max(40).optional(),
+  accessedAt: z.string().trim().min(1).max(40).optional(),
+  description: z.string().trim().min(1).max(LIMITS.descriptionMax).optional(),
+  metadata: metadataInput,
+  originalSourceIds: z.array(idSchema).max(LIMITS.maxSourceIds).optional(),
+})
+
+export const upsertTopicInput = z.object({
+  name: z.string().trim().min(1).max(LIMITS.titleMax),
+  description: z.string().trim().min(1).max(LIMITS.descriptionMax).optional(),
+  aliases: z.array(z.string().trim().min(1).max(LIMITS.titleMax)).max(LIMITS.maxAliases).optional(),
 })
 
 export const updateKnowledgeInput = z
@@ -92,13 +154,17 @@ export const updateKnowledgeInput = z
     content: z.string().trim().min(1).max(LIMITS.contentMax).optional(),
     summary: z.string().trim().min(1).max(LIMITS.summaryMax).optional(),
     topicIds: z.array(idSchema).max(LIMITS.maxTopicIds).optional(),
+    sourceIds: z.array(idSchema).min(1).max(LIMITS.maxSourceIds).optional(),
+    provenance: provenancePatchSchema.optional(),
   })
   .refine(
     (value) =>
       value.title !== undefined ||
       value.content !== undefined ||
       value.summary !== undefined ||
-      value.topicIds !== undefined,
+      value.topicIds !== undefined ||
+      value.sourceIds !== undefined ||
+      value.provenance !== undefined,
     { message: 'Provide at least one field to update.' },
   )
 
@@ -140,6 +206,7 @@ const sourceOutput = z.object({
   metadata: z
     .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
     .optional(),
+  originalSourceIds: z.array(z.string()).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 })
@@ -148,6 +215,7 @@ const topicOutput = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string().optional(),
+  aliases: z.array(z.string()).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 })
@@ -181,11 +249,26 @@ export const knowledgeOutputSchema = z.object({
   relationships: z.array(relationshipOutput),
 })
 
+const contextOriginalSource = z.object({
+  id: z.string(),
+  type: sourceTypeSchema,
+  title: z.string(),
+  authors: z.array(z.string()).optional(),
+  url: z.string().optional(),
+})
+
 const contextSource = z.object({
   id: z.string(),
   type: sourceTypeSchema,
   title: z.string(),
   url: z.string().optional(),
+  originalSources: z.array(contextOriginalSource).optional(),
+})
+
+const contextTopic = z.object({
+  id: z.string(),
+  name: z.string(),
+  aliases: z.array(z.string()).optional(),
 })
 
 export const contextOutput = z.object({
@@ -199,9 +282,21 @@ export const contextOutput = z.object({
       topicIds: z.array(z.string()),
       provenance: provenanceSchema,
       sources: z.array(contextSource),
+      topics: z.array(contextTopic),
     }),
   ),
   relationships: z.array(relationshipOutput),
+  related: z.array(
+    z.object({
+      relationship: relationshipOutput,
+      knowledge: z.object({
+        id: z.string(),
+        type: knowledgeTypeSchema,
+        title: z.string(),
+        summary: z.string(),
+      }),
+    }),
+  ),
 })
 
 const recordStatus = z.enum(['created', 'reused', 'conflict'])
@@ -225,5 +320,15 @@ export const updateOutput = knowledgeOutput
 
 export const relationshipResultOutput = z.object({
   relationship: relationshipOutput,
+  status: z.enum(['created', 'reused']),
+})
+
+export const upsertSourceOutput = z.object({
+  source: sourceOutput,
+  status: z.enum(['created', 'reused']),
+})
+
+export const upsertTopicOutput = z.object({
+  topic: topicOutput,
   status: z.enum(['created', 'reused']),
 })

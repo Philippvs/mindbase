@@ -18,6 +18,7 @@ const resource = new URL('https://mindbase.test/mcp')
 const tokens = new Map<string, string>([
   ['alice-token', 'alice'],
   ['bob-token', 'bob'],
+  ['cara-token', 'cara'],
 ])
 
 class MapTokenVerifier implements OAuthTokenVerifier {
@@ -131,7 +132,7 @@ describe('mcp http', { concurrency: 1 }, () => {
     assert.equal(options.status, 204)
   })
 
-  test('legacy initialize lists the six tools and can save then search', async () => {
+  test('legacy initialize lists the tools and can save then search', async () => {
     const { client, contentType } = await connect('alice-token', 'legacy')
     try {
       const listed = await client.listTools()
@@ -142,6 +143,8 @@ describe('mcp http', { concurrency: 1 }, () => {
         'save_discussion',
         'search_knowledge',
         'update_knowledge',
+        'upsert_source',
+        'upsert_topic',
       ])
       assert.match(contentType, /text\/event-stream|application\/json/)
 
@@ -182,7 +185,7 @@ describe('mcp http', { concurrency: 1 }, () => {
     const { client, contentType } = await connect('alice-token', 'auto')
     try {
       const listed = await client.listTools()
-      assert.equal(listed.tools.length, 6)
+      assert.equal(listed.tools.length, 8)
       assert.match(contentType, /text\/event-stream|application\/json/)
     } finally {
       await client.close()
@@ -253,6 +256,106 @@ describe('mcp http', { concurrency: 1 }, () => {
     } finally {
       await alice.close()
       await bob.close()
+    }
+  })
+
+  test('upsert tools reuse records and update_knowledge accepts claimKind', async () => {
+    const { client } = await connect('cara-token', 'legacy')
+    try {
+      const topic = payload(
+        await client.callTool({
+          name: 'upsert_topic',
+          arguments: {
+            name: 'Forecasting',
+            description: 'Forecasts and uncertainty.',
+            aliases: ['Prognosen'],
+          },
+        }),
+      ) as { topic: { id: string; aliases?: string[] }; status: string }
+      const again = payload(
+        await client.callTool({
+          name: 'upsert_topic',
+          arguments: { name: 'Prognosen' },
+        }),
+      ) as { topic: { id: string }; status: string }
+      assert.equal(topic.status, 'created')
+      assert.equal(again.status, 'reused')
+      assert.equal(again.topic.id, topic.topic.id)
+      assert.ok(topic.topic.aliases?.includes('Prognosen'))
+
+      const book = payload(
+        await client.callTool({
+          name: 'upsert_source',
+          arguments: {
+            type: 'book',
+            title: 'Superforecasting',
+            authors: ['Philip Tetlock', 'Dan Gardner'],
+          },
+        }),
+      ) as { source: { id: string }; status: string }
+      const sameBook = payload(
+        await client.callTool({
+          name: 'upsert_source',
+          arguments: { type: 'book', title: 'superforecasting' },
+        }),
+      ) as { source: { id: string }; status: string }
+      assert.equal(book.status, 'created')
+      assert.equal(sameBook.status, 'reused')
+      assert.equal(sameBook.source.id, book.source.id)
+
+      const saved = payload(
+        await client.callTool({
+          name: 'save_discussion',
+          arguments: {
+            source: {
+              type: 'discussion',
+              title: 'Tetlock notes',
+              originalSourceIds: [book.source.id],
+            },
+            knowledge: [
+              {
+                type: 'principle',
+                title: 'A good question is not yet a forecast',
+                content: 'A causal question still needs a probability and a date.',
+                summary: 'A question is not a forecast.',
+                topicIds: [topic.topic.id],
+                provenance: { claimKind: 'derived' },
+              },
+            ],
+          },
+        }),
+      ) as { knowledge: Array<{ id: string }> }
+      const id = saved.knowledge[0]?.id
+      assert.ok(id)
+
+      const updated = payload(
+        await client.callTool({
+          name: 'update_knowledge',
+          arguments: {
+            knowledgeId: id,
+            sourceIds: [book.source.id],
+            provenance: { claimKind: 'derived' },
+          },
+        }),
+      ) as { provenance: { claimKind?: string }; sourceIds: string[]; content: string }
+      assert.equal(updated.provenance.claimKind, 'derived')
+      assert.deepEqual(updated.sourceIds, [book.source.id])
+
+      const found = payload(
+        await client.callTool({
+          name: 'search_knowledge',
+          arguments: { query: 'Prognosen' },
+        }),
+      ) as { results: Array<{ id: string }> }
+      assert.equal(found.results[0]?.id, id)
+
+      const rejected = await client.callTool({
+        name: 'update_knowledge',
+        arguments: { knowledgeId: id, sourceIds: ['missing-source'] },
+      })
+      assert.equal(rejected.isError, true)
+    } finally {
+      await client.close()
     }
   })
 })

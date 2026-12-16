@@ -346,3 +346,203 @@ test('two repositories do not see each other', async () => {
     (error: unknown) => error instanceof DomainError && error.code === 'not_found',
   )
 })
+
+test('a topic is reused by alias and a second topic cannot take that alias', async () => {
+  const { api } = services()
+  const created = await api.topics.create({
+    name: 'Forecasting',
+    description: 'Forecasts and uncertainty.',
+    aliases: ['Prognosen', 'Forecasting'],
+  })
+  const byAlias = await api.topics.create({ name: 'prognosen' })
+  assert.equal(byAlias.status, 'reused')
+  assert.equal(byAlias.topic.id, created.topic.id)
+  assert.equal(byAlias.topic.updatedAt, created.topic.updatedAt)
+
+  await api.topics.create({ name: 'Other area' })
+  await assert.rejects(
+    () => api.topics.create({ name: 'Other area', aliases: ['Prognosen'] }),
+    (error: unknown) => error instanceof DomainError && error.code === 'conflict',
+  )
+})
+
+test('a book is reused and a discussion can link it once', async () => {
+  const { repo, api } = services()
+  const book = await api.sources.create({
+    type: 'book',
+    title: 'The 48 Laws of Power',
+    authors: ['Robert Greene'],
+  })
+  const again = await api.sources.create({ type: 'book', title: 'the 48 laws of power' })
+  assert.equal(again.status, 'reused')
+  assert.equal(again.source.id, book.source.id)
+  assert.equal(repo.sourceCount(), 1)
+
+  await assert.rejects(
+    () =>
+      api.sources.create({
+        type: 'book',
+        title: 'Another book',
+        originalSourceIds: [book.source.id],
+      }),
+    (error: unknown) => error instanceof DomainError && error.code === 'validation',
+  )
+  assert.equal(repo.sourceCount(), 1)
+
+  const saved = await api.saveDiscussion({
+    source: {
+      type: 'discussion',
+      title: 'Greene talk',
+      originalSourceIds: [book.source.id],
+    },
+    knowledge: [finding('Loyalty is not closeness')],
+  })
+  const detail = await api.knowledge.get({ knowledgeId: saved.knowledge[0]?.id })
+  const discussion = detail.sources.find((source) => source.type === 'discussion')
+  assert.deepEqual(discussion?.originalSourceIds, [book.source.id])
+  assert.ok(detail.sources.some((source) => source.id === book.source.id))
+
+  const relinked = await api.sources.setOriginalSources({
+    sourceId: saved.source.id,
+    originalSourceIds: [book.source.id],
+  })
+  assert.equal(relinked.updatedAt, discussion?.updatedAt)
+})
+
+test('an unknown or unsuitable original source writes nothing', async () => {
+  const { repo, api } = services()
+  const notes = await api.sources.create({ type: 'discussion', title: 'Notes only' })
+  await assert.rejects(
+    () =>
+      api.saveDiscussion({
+        source: { type: 'discussion', title: 'Fresh', originalSourceIds: ['missing-book'] },
+        knowledge: [finding('Nothing saved')],
+      }),
+    (error: unknown) => error instanceof DomainError && error.code === 'validation',
+  )
+  await assert.rejects(
+    () =>
+      api.sources.setOriginalSources({
+        sourceId: notes.source.id,
+        originalSourceIds: [notes.source.id],
+      }),
+    (error: unknown) => error instanceof DomainError && error.code === 'validation',
+  )
+  assert.equal(repo.knowledgeCount(), 0)
+  assert.equal(repo.sourceCount(), 1)
+})
+
+test('update accepts sources and claimKind and rejects an unknown source', async () => {
+  const { api } = services()
+  const book = await api.sources.create({ type: 'book', title: 'Superforecasting' })
+  const saved = await api.saveDiscussion(discussion('Review', [finding('Old glacier term')]))
+  const id = saved.knowledge[0]?.id
+  assert.ok(id)
+
+  const updated = await api.knowledge.update({
+    knowledgeId: id,
+    sourceIds: [saved.source.id, book.source.id],
+    provenance: { claimKind: 'derived' },
+  })
+  assert.equal(updated.content, 'Old glacier term states one reusable claim.')
+  assert.equal(updated.provenance.origin, 'discussion')
+  assert.equal(updated.provenance.claimKind, 'derived')
+  assert.deepEqual(updated.sourceIds, [saved.source.id, book.source.id])
+
+  await assert.rejects(
+    () => api.knowledge.update({ knowledgeId: id, sourceIds: ['missing-source'] }),
+    (error: unknown) => error instanceof DomainError && error.code === 'validation',
+  )
+  await assert.rejects(
+    () => api.knowledge.update({ knowledgeId: id, topicIds: ['missing-topic'] }),
+    (error: unknown) => error instanceof DomainError && error.code === 'validation',
+  )
+  const after = await api.knowledge.get({ knowledgeId: id })
+  assert.deepEqual(after.knowledge.sourceIds, [saved.source.id, book.source.id])
+})
+
+test('search matches a topic alias and a topic page has its own cursor', async () => {
+  const { api } = services()
+  const topic = await api.topics.create({
+    name: 'Forecasting',
+    aliases: ['Prognosen'],
+  })
+  await api.saveDiscussion(
+    discussion('Review', [
+      finding('Cold water speeds recovery', {
+        content: 'Cold water after hard work speeds recovery.',
+        summary: 'Cold water speeds recovery.',
+        topicIds: [topic.topic.id],
+      }),
+      finding('Warm water is a different note', {
+        content: 'Warm water is not the same claim.',
+        summary: 'Warm water is separate.',
+        topicIds: [topic.topic.id],
+      }),
+    ]),
+  )
+
+  const byAlias = await api.search.search({ query: 'Prognosen' })
+  assert.equal(byAlias.results.length, 2)
+
+  const page = await api.search.search({ topicIds: [topic.topic.id], limit: 1 })
+  assert.equal(page.results.length, 1)
+  assert.ok(page.nextCursor)
+  await assert.rejects(
+    () => api.search.search({ query: 'water', cursor: page.nextCursor }),
+    (error: unknown) => error instanceof DomainError && error.code === 'validation',
+  )
+  const rest = await api.search.search({
+    topicIds: [topic.topic.id],
+    limit: 1,
+    cursor: page.nextCursor,
+  })
+  assert.equal(rest.results.length, 1)
+  assert.notEqual(rest.results[0]?.id, page.results[0]?.id)
+})
+
+test('context shows topics, original sources, and one neighbor', async () => {
+  const { api } = services()
+  const book = await api.sources.create({
+    type: 'book',
+    title: 'The 48 Laws of Power',
+    authors: ['Robert Greene'],
+  })
+  const topic = await api.topics.create({ name: 'Power and Human Behavior', aliases: ['Macht'] })
+  const saved = await api.saveDiscussion({
+    source: {
+      type: 'discussion',
+      title: 'Greene talk',
+      originalSourceIds: [book.source.id],
+    },
+    knowledge: [
+      finding('Sharedtoken alpha', {
+        topicIds: [topic.topic.id],
+        provenance: { claimKind: 'direct' },
+      }),
+      finding('Neighbor outside the query', {
+        content: 'This neighbor has no shared token in the text.',
+        summary: 'Neighbor summary stays short.',
+      }),
+    ],
+  })
+  const fromId = saved.knowledge[0]?.id
+  const toId = saved.knowledge[1]?.id
+  assert.ok(fromId && toId)
+  await api.relationships.create({
+    fromKnowledgeId: fromId,
+    toKnowledgeId: toId,
+    type: 'derived_from',
+    description: 'The rule is drawn from the neighbor.',
+  })
+
+  const context = await api.search.getContext({ query: 'sharedtoken' })
+  assert.equal(context.items.length, 1)
+  assert.equal(context.items[0]?.provenance.claimKind, 'direct')
+  assert.equal(context.items[0]?.topics[0]?.name, 'Power and Human Behavior')
+  assert.equal(context.items[0]?.sources[0]?.originalSources?.[0]?.title, 'The 48 Laws of Power')
+  assert.equal(context.relationships.length, 0)
+  assert.equal(context.related.length, 1)
+  assert.equal(context.related[0]?.knowledge.summary, 'Neighbor summary stays short.')
+  assert.equal('content' in context.related[0]!.knowledge, false)
+})

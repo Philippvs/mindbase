@@ -11,9 +11,24 @@ import type {
   SearchIndexEntry,
   SearchPage,
   Source,
+  StoredTopic,
 } from '../types'
 import { decodeCursor, encodeCursor, queryFingerprint } from './cursor'
 import { tokenize } from './tokenizer'
+
+export interface ContextSource {
+  id: string
+  type: Source['type']
+  title: string
+  url?: string
+  originalSources?: Array<Pick<Source, 'id' | 'type' | 'title' | 'authors' | 'url'>>
+}
+
+export interface ContextTopic {
+  id: string
+  name: string
+  aliases?: string[]
+}
 
 export interface ContextItem {
   id: string
@@ -23,12 +38,19 @@ export interface ContextItem {
   sourceIds: string[]
   topicIds: string[]
   provenance: Provenance
-  sources: Array<Pick<Source, 'id' | 'type' | 'title' | 'url'>>
+  sources: ContextSource[]
+  topics: ContextTopic[]
+}
+
+export interface ContextNeighbor {
+  relationship: Relationship
+  knowledge: Pick<Knowledge, 'id' | 'type' | 'title' | 'summary'>
 }
 
 export interface ContextResult {
   items: ContextItem[]
   relationships: Relationship[]
+  related: ContextNeighbor[]
 }
 
 /**
@@ -45,8 +67,8 @@ export class SearchService {
 
   async search(input: unknown): Promise<SearchPage> {
     const parsed = parseInput(searchInputSchema, input)
-    const tokens = tokenize(parsed.query)
-    if (tokens.length === 0) {
+    const tokens = parsed.query ? tokenize(parsed.query) : []
+    if (parsed.query && tokens.length === 0) {
       throw new DomainError('validation', 'The query has no searchable terms.')
     }
     if (tokens.length > LIMITS.maxQueryTokens) {
@@ -58,46 +80,23 @@ export class SearchService {
     const limit = parsed.limit ?? LIMITS.searchDefault
     const fingerprint = queryFingerprint({ tokens, topicIds, types })
     const cursor = parsed.cursor ? decodeCursor(parsed.cursor, fingerprint) : undefined
-    const selective = selectiveToken(tokens)
-
-    const results: KnowledgeHit[] = []
-    let position = cursor ? { updatedAt: cursor.updatedAt, id: cursor.id } : undefined
-    let scanned = 0
-    let reachedEnd = false
-
-    while (results.length < limit && scanned < LIMITS.maxCandidates) {
-      const page = await this.repo.scanIndex({
-        token: selective,
-        after: position,
-        limit: LIMITS.scanPageSize,
-      })
-      if (page.entries.length === 0) {
-        reachedEnd = true
-        break
-      }
-
-      let stop = false
-      for (let index = 0; index < page.entries.length; index += 1) {
-        const entry = page.entries[index]
-        if (!entry) continue
-        scanned += 1
-        position = { updatedAt: entry.updatedAt, id: entry.id }
-        if (matches(entry, tokens, topicIds, types)) results.push(toHit(entry))
-        const full = results.length >= limit || scanned >= LIMITS.maxCandidates
-        if (full) {
-          if (page.exhausted && index === page.entries.length - 1) reachedEnd = true
-          stop = true
-          break
-        }
-      }
-
-      if (!stop && page.exhausted) reachedEnd = true
-      if (stop || page.exhausted) break
+    const topicId = topicIds[0]
+    if (tokens.length === 0 && !topicId) {
+      throw new DomainError('validation', 'Provide a query or a topic.')
     }
 
-    const nextCursor =
-      !reachedEnd && position ? encodeCursor({ fingerprint, ...position }) : undefined
-    return nextCursor ? { results, nextCursor } : { results }
+    return this.collect({
+      tokens,
+      topicIds,
+      types,
+      limit,
+      fingerprint,
+      cursor,
+      scan: (after, pageSize) =>
+        tokens.length > 0
+          ? this.repo.scanIndex({ token: selectiveToken(tokens), after, limit: pageSize })
+          : this.repo.scanIndexByTopic({ topicId: topicId ?? '', after, limit: pageSize }),
+    })
   }
 
   async getContext(input: unknown): Promise<ContextResult> {
@@ -118,15 +117,38 @@ export class SearchService {
       0,
       LIMITS.maxContextSources,
     )
-    const [sources, relationships] = await Promise.all([
+    const topicIds = [...new Set(ordered.flatMap((item) => item.topicIds))]
+    const [sources, topics, relationships] = await Promise.all([
       this.repo.getSources(sourceIds),
+      loadTopics(this.repo, topicIds),
       this.repo.listRelationshipsTouching(ids),
     ])
-    const sourceById = new Map(sources.map((source) => [source.id, source]))
+    const originalIds = [
+      ...new Set(sources.flatMap((source) => source.originalSourceIds ?? [])),
+    ].filter((id) => !sourceIds.includes(id))
+    const originals = await this.repo.getSources(originalIds.slice(0, LIMITS.maxContextSources))
+    const sourceById = new Map([...sources, ...originals].map((source) => [source.id, source]))
+    const topicById = new Map(topics.map((topic) => [topic.id, topic]))
     const idSet = new Set(ids)
     const linked = relationships
       .filter((item) => idSet.has(item.fromKnowledgeId) && idSet.has(item.toKnowledgeId))
       .slice(0, LIMITS.maxRelationshipsReturned)
+    const outside = relationships
+      .filter((item) => {
+        const fromIn = idSet.has(item.fromKnowledgeId)
+        const toIn = idSet.has(item.toKnowledgeId)
+        return fromIn !== toIn
+      })
+      .slice(0, LIMITS.maxRelationshipsReturned)
+    const neighborIds = [
+      ...new Set(
+        outside.map((item) =>
+          idSet.has(item.fromKnowledgeId) ? item.toKnowledgeId : item.fromKnowledgeId,
+        ),
+      ),
+    ].slice(0, LIMITS.searchMax)
+    const neighbors = await this.repo.getKnowledgeMany(neighborIds)
+    const neighborById = new Map(neighbors.map((item) => [item.id, item]))
 
     return {
       items: ordered.map((item) => ({
@@ -136,24 +158,131 @@ export class SearchService {
         summary: item.summary,
         sourceIds: item.sourceIds,
         topicIds: item.topicIds,
-        provenance: item.provenance,
+        provenance: definedFields(item.provenance),
         sources: item.sourceIds.flatMap((sourceId) => {
           const source = sourceById.get(sourceId)
-          return source
-            ? [
-                definedFields({
-                  id: source.id,
-                  type: source.type,
-                  title: source.title,
-                  url: source.url,
-                }),
-              ]
-            : []
+          if (!source) return []
+          const originalSources = (source.originalSourceIds ?? []).flatMap((originalId) => {
+            const original = sourceById.get(originalId)
+            return original
+              ? [
+                  definedFields({
+                    id: original.id,
+                    type: original.type,
+                    title: original.title,
+                    authors: original.authors,
+                    url: original.url,
+                  }),
+                ]
+              : []
+          })
+          return [
+            definedFields({
+              id: source.id,
+              type: source.type,
+              title: source.title,
+              url: source.url,
+              originalSources: originalSources.length > 0 ? originalSources : undefined,
+            }),
+          ]
+        }),
+        topics: item.topicIds.flatMap((topicId) => {
+          const topic = topicById.get(topicId)
+          return topic ? [toContextTopic(topic)] : []
         }),
       })),
       relationships: linked,
+      related: outside.flatMap((relationship) => {
+        const neighborId = idSet.has(relationship.fromKnowledgeId)
+          ? relationship.toKnowledgeId
+          : relationship.fromKnowledgeId
+        const neighbor = neighborById.get(neighborId)
+        if (!neighbor) return []
+        return [
+          {
+            relationship,
+            knowledge: {
+              id: neighbor.id,
+              type: neighbor.type,
+              title: neighbor.title,
+              summary: neighbor.summary,
+            },
+          },
+        ]
+      }),
     }
   }
+
+  private async collect(input: {
+    tokens: readonly string[]
+    topicIds: readonly string[]
+    types: readonly string[]
+    limit: number
+    fingerprint: string
+    cursor: { updatedAt: string; id: string } | undefined
+    scan: (
+      after: { updatedAt: string; id: string } | undefined,
+      limit: number,
+    ) => Promise<{ entries: SearchIndexEntry[]; exhausted: boolean }>
+  }): Promise<SearchPage> {
+    const results: KnowledgeHit[] = []
+    let position = input.cursor
+      ? { updatedAt: input.cursor.updatedAt, id: input.cursor.id }
+      : undefined
+    let scanned = 0
+    let reachedEnd = false
+
+    while (results.length < input.limit && scanned < LIMITS.maxCandidates) {
+      const page = await input.scan(position, LIMITS.scanPageSize)
+      if (page.entries.length === 0) {
+        reachedEnd = true
+        break
+      }
+
+      let stop = false
+      for (let index = 0; index < page.entries.length; index += 1) {
+        const entry = page.entries[index]
+        if (!entry) continue
+        scanned += 1
+        position = { updatedAt: entry.updatedAt, id: entry.id }
+        if (matches(entry, input.tokens, input.topicIds, input.types)) results.push(toHit(entry))
+        const full = results.length >= input.limit || scanned >= LIMITS.maxCandidates
+        if (full) {
+          if (page.exhausted && index === page.entries.length - 1) reachedEnd = true
+          stop = true
+          break
+        }
+      }
+
+      if (!stop && page.exhausted) reachedEnd = true
+      if (stop || page.exhausted) break
+    }
+
+    const nextCursor =
+      !reachedEnd && position
+        ? encodeCursor({ fingerprint: input.fingerprint, ...position })
+        : undefined
+    return nextCursor ? { results, nextCursor } : { results }
+  }
+}
+
+async function loadTopics(
+  repo: { getTopics(ids: readonly string[]): Promise<StoredTopic[]> },
+  ids: readonly string[],
+): Promise<StoredTopic[]> {
+  const topics: StoredTopic[] = []
+  for (let index = 0; index < ids.length; index += LIMITS.maxTopicIds) {
+    topics.push(...(await repo.getTopics(ids.slice(index, index + LIMITS.maxTopicIds))))
+  }
+  return topics
+}
+
+function toContextTopic(topic: StoredTopic): ContextTopic {
+  return definedFields({
+    id: topic.id,
+    name: topic.name,
+    aliases: topic.aliases,
+  })
 }
 
 function selectiveToken(tokens: readonly string[]): string {

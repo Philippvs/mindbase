@@ -15,6 +15,10 @@ import {
   searchOutput,
   updateKnowledgeInput,
   updateOutput,
+  upsertSourceInput,
+  upsertSourceOutput,
+  upsertTopicInput,
+  upsertTopicOutput,
 } from './schemas'
 
 const readOnly = {
@@ -37,7 +41,7 @@ export function registerMindbaseTools(server: McpServer, services: MindbaseServi
     {
       title: 'Search knowledge',
       description:
-        'Search curated knowledge. Returns id, title, summary, type, source ids, and topic ids. Does not return full content. Default 5 results, maximum 20. Pass cursor to continue.',
+        'Search curated knowledge. Every term must match, including topic names and aliases stored on an entry. Omit query only when topicIds is set; that lists the topic. Returns id, title, summary, type, source ids, and topic ids. Does not return full content. Default 5 results, maximum 20. Pass cursor to continue.',
       inputSchema: searchInput,
       outputSchema: searchOutput,
       annotations: readOnly,
@@ -63,7 +67,7 @@ export function registerMindbaseTools(server: McpServer, services: MindbaseServi
     {
       title: 'Get knowledge context',
       description:
-        'Build a short context for a question from the best lexical matches, their provenance, compact sources, and relationships between those matches. Does not return full content or export the database.',
+        'Build a short context for a question from the best lexical matches. Each item includes provenance, topics, and compact sources. A discussion includes its original sources when those links exist. relationships are links inside the match list. related is one hop outside that list and has no full text. Does not export the database.',
       inputSchema: contextInput,
       outputSchema: contextOutput,
       annotations: readOnly,
@@ -76,7 +80,7 @@ export function registerMindbaseTools(server: McpServer, services: MindbaseServi
     {
       title: 'Save curated discussion',
       description:
-        'Store one discussion source and a small set of curated findings. Do not store a chat transcript. Reuse is reported when the same source or the same finding text already exists. A same title with different content is a conflict and is not overwritten.',
+        'Store one discussion source and a small set of curated findings. Do not store a chat transcript. Optional originalSourceIds must already exist and must be original sources, not discussions. Optional provenance.claimKind is direct, interpretation, derived, or unverified. This tool does not create topics. Reuse is reported when the same source or the same finding text already exists. A same title with different content is a conflict and is not overwritten.',
       inputSchema: saveDiscussionInput,
       outputSchema: saveOutput,
       annotations: write,
@@ -89,7 +93,7 @@ export function registerMindbaseTools(server: McpServer, services: MindbaseServi
     {
       title: 'Update knowledge',
       description:
-        'Update only the fields you pass on one knowledge entry. Refreshes updatedAt and the search index. Does not merge a conflicting title.',
+        'Update only the fields you pass on one knowledge entry. sourceIds and topicIds must already exist. provenance.claimKind is direct, interpretation, derived, or unverified and is not the knowledge type. Refreshes updatedAt and the search index. Does not merge a conflicting title. Omitting a field leaves it unchanged.',
       inputSchema: updateKnowledgeInput,
       outputSchema: updateOutput,
       annotations: write,
@@ -102,12 +106,38 @@ export function registerMindbaseTools(server: McpServer, services: MindbaseServi
     {
       title: 'Create relationship',
       description:
-        'Link two existing knowledge entries. Both must belong to the current user. The same link is reused. A knowledge entry cannot link to itself.',
+        'Link two existing knowledge entries when one entry uses the other. Do not link entries only because they share a topic or similar words. Both must belong to the current user. The same link is reused and its description is kept. A knowledge entry cannot link to itself.',
       inputSchema: createRelationshipInput,
       outputSchema: relationshipResultOutput,
       annotations: write,
     },
     (input) => run(() => services.relationships.create(input)),
+  )
+
+  server.registerTool(
+    'upsert_source',
+    {
+      title: 'Upsert source',
+      description:
+        'Create a book, article, study, podcast, discussion, note, project, or other source, or reuse the same URL or the same type and title. originalSourceIds is only for a discussion or a note. Each id must be an existing original source. The same source is not created twice.',
+      inputSchema: upsertSourceInput,
+      outputSchema: upsertSourceOutput,
+      annotations: write,
+    },
+    (input) => run(() => services.sources.create(input)),
+  )
+
+  server.registerTool(
+    'upsert_topic',
+    {
+      title: 'Upsert topic',
+      description:
+        'Create a topic or reuse the topic with the same name or alias. Aliases are added. A missing description is filled. An existing description is kept. The same topic is not created twice.',
+      inputSchema: upsertTopicInput,
+      outputSchema: upsertTopicOutput,
+      annotations: write,
+    },
+    (input) => run(() => services.topics.create(input)),
   )
 }
 

@@ -15,6 +15,7 @@ import type {
   IndexScanPage,
   MindbaseRepository,
   MindbaseTransaction,
+  TopicIndexScan,
 } from '../domain/repository'
 import {
   searchIndexSchema,
@@ -73,6 +74,22 @@ export class FirestoreMindbaseRepository implements MindbaseRepository {
     return readMany(this.db, ids, LIMITS.maxTopicIds, (id) => this.topics().doc(id), readTopic)
   }
 
+  async listKnowledge(): Promise<StoredKnowledge[]> {
+    return listDocs(this.knowledge(), readKnowledge)
+  }
+
+  async listSources(): Promise<StoredSource[]> {
+    return listDocs(this.sources(), readSource)
+  }
+
+  async listTopics(): Promise<StoredTopic[]> {
+    return listDocs(this.topics(), readTopic)
+  }
+
+  async listRelationships(): Promise<StoredRelationship[]> {
+    return listDocs(this.relationships(), readRelationship)
+  }
+
   async listRelationshipsTouching(knowledgeIds: readonly string[]): Promise<StoredRelationship[]> {
     if (knowledgeIds.length === 0) return []
     if (knowledgeIds.length > 30) throw new Error('Too many knowledge ids.')
@@ -96,6 +113,26 @@ export class FirestoreMindbaseRepository implements MindbaseRepository {
     let query = this.searchIndex()
       .where('entityType', '==', 'knowledge')
       .where('tokens', 'array-contains', scan.token)
+      .orderBy('updatedAt', 'desc')
+      .orderBy(FieldPath.documentId(), 'desc')
+      .limit(pageSize + 1)
+
+    if (scan.after) {
+      query = query.startAfter(Timestamp.fromDate(new Date(scan.after.updatedAt)), scan.after.id)
+    }
+
+    const snap = await query.get()
+    return {
+      entries: snap.docs.slice(0, pageSize).map(readIndex),
+      exhausted: snap.size <= pageSize,
+    }
+  }
+
+  async scanIndexByTopic(scan: TopicIndexScan): Promise<IndexScanPage> {
+    const pageSize = Math.min(Math.max(scan.limit, 1), LIMITS.scanPageSize)
+    let query = this.searchIndex()
+      .where('entityType', '==', 'knowledge')
+      .where('topicIds', 'array-contains', scan.topicId)
       .orderBy('updatedAt', 'desc')
       .orderBy(FieldPath.documentId(), 'desc')
       .limit(pageSize + 1)
@@ -159,6 +196,19 @@ class FirestoreTransaction implements MindbaseTransaction {
     return doc ? readKnowledge(doc) : null
   }
 
+  async getSource(id: string): Promise<StoredSource | null> {
+    this.assertRead()
+    const snap = await this.tx.get(this.repo.sources().doc(id))
+    return snap.exists ? readSource(snap) : null
+  }
+
+  async getSources(ids: readonly string[]): Promise<StoredSource[]> {
+    this.assertRead()
+    if (ids.length === 0) return []
+    const snaps = await this.tx.getAll(...ids.map((id) => this.repo.sources().doc(id)))
+    return snaps.flatMap((snap) => (snap.exists ? [readSource(snap)] : []))
+  }
+
   async findSourceByDedupeKey(dedupeKey: string): Promise<StoredSource | null> {
     this.assertRead()
     const snap = await this.tx.get(this.repo.sources().where('dedupeKey', '==', dedupeKey).limit(1))
@@ -171,6 +221,14 @@ class FirestoreTransaction implements MindbaseTransaction {
     const snap = await this.tx.get(this.repo.topics().where('dedupeKey', '==', dedupeKey).limit(1))
     const doc = snap.docs[0]
     return doc ? readTopic(doc) : null
+  }
+
+  async findTopicsByAliasKey(aliasKey: string): Promise<StoredTopic[]> {
+    this.assertRead()
+    const snap = await this.tx.get(
+      this.repo.topics().where('aliasKeys', 'array-contains', aliasKey).limit(2),
+    )
+    return snap.docs.map(readTopic)
   }
 
   async getTopics(ids: readonly string[]): Promise<StoredTopic[]> {
@@ -217,6 +275,17 @@ class FirestoreTransaction implements MindbaseTransaction {
   private assertRead(): void {
     if (this.writes.length > 0) throw new Error('Reads must happen before writes.')
   }
+}
+
+const LIST_LIMIT = 500
+
+async function listDocs<T>(
+  collection: CollectionReference,
+  read: (snap: DocumentSnapshot) => T,
+): Promise<T[]> {
+  const snap = await collection.limit(LIST_LIMIT + 1).get()
+  if (snap.size > LIST_LIMIT) throw new Error('The collection is too large to list.')
+  return snap.docs.map(read)
 }
 
 async function readMany<T>(
@@ -306,6 +375,7 @@ function sourceToDoc(source: StoredSource): Record<string, unknown> {
     description: source.description,
     metadata: source.metadata,
     dedupeKey: source.dedupeKey,
+    originalSourceIds: source.originalSourceIds,
     createdAt: stamp(source.createdAt),
     updatedAt: stamp(source.updatedAt),
   })
@@ -316,6 +386,8 @@ function topicToDoc(topic: StoredTopic): Record<string, unknown> {
     id: topic.id,
     name: topic.name,
     description: topic.description,
+    aliases: topic.aliases,
+    aliasKeys: topic.aliasKeys,
     dedupeKey: topic.dedupeKey,
     createdAt: stamp(topic.createdAt),
     updatedAt: stamp(topic.updatedAt),
